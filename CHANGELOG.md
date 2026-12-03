@@ -4,6 +4,25 @@ All notable changes to **Darkviruzz Tweaks & QoL**. The release workflow publish
 section of the released version as the GitHub release notes, so write entries for players
 and GMs, not for developers.
 
+## [1.13.0] — 2026-12-04
+
+### Changed
+- **Stacked Tokens Fan Out: folds back smoothly.** A fanned-out stack now slides back together
+  with the same movement it opened with instead of jumping back when the mouse leaves it. Move
+  the mouse back in while it folds and it opens again at once. (Dragging or moving a token, or
+  opening the Token HUD, still puts it back at once.)
+
+### Added
+- **Stacked Tokens Fan Out: animation duration** (default 150 ms, 0 = at once) for opening and
+  folding.
+- **Stacked Tokens Fan Out: "the mouse approaches" trigger** — like the magnification of the macOS
+  Dock: the closer the mouse comes to a stack, the further it opens, fully once the mouse is over
+  it; no delay. *Approach range* sets where it starts (default one token width). The default stays
+  "the mouse rests on the stack".
+- **Stacked Tokens Fan Out: number of stacked tokens** (off by default): a small badge on every
+  stack shows how many tokens it holds and fades out while the stack is fanned out. Only tokens
+  you can see are counted.
+
 ## [1.12.0] — 2026-11-22
 
 ### Added

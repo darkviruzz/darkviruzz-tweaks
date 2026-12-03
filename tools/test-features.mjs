@@ -1111,6 +1111,24 @@ globalThis.canvas = {
 };
 ui.controls = { tool: { name: "select", interaction: true } };
 const pt = () => ({ x: 0, y: 0, set(a, b) { this.x = a; this.y = b; } });
+// Minimal PIXI scene graph for the count badges.
+class SfNode {
+  constructor() { this.children = []; this.alpha = 1; this.destroyed = false; this.position = pt(); this.parent = null; }
+  addChild(c) { this.children.push(c); c.parent = this; return c; }
+  destroy() { this.destroyed = true; if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); }
+}
+class SfGraphics extends SfNode {
+  lineStyle() { return this; } beginFill() { return this; } endFill() { return this; }
+  drawCircle(x, y, r) { this.r = r; return this; }
+}
+class SfText extends SfNode {
+  constructor(text, style) { super(); this.text = text; this.style = style; this.anchor = pt(); this.scale = pt(); }
+  static getTextStyle(o) { return o; }
+}
+PIXI.Container = SfNode; PIXI.Graphics = SfGraphics;
+foundry.canvas.containers = { PreciseText: SfText };
+canvas.controls = new SfNode(); canvas.dimensions = { uiScale: 1 };
+const sfBadgeText = b => b.node.children.find(c => c instanceof SfText)?.text;
 const sfToken = (id, x, y, { size = 1, sort = 0, visible = true, secret = false } = {}) => {
   const s = 100 * size;
   const t = { destroyed: false, isPreview: false, hasPreview: false, visible, renderable: true, isInteractable: true,
@@ -1131,10 +1149,22 @@ const sfHover = t => { canvas.tokens.hover = t; sfFire("hoverToken", t, true); }
 const sfUnhover = t => { if (canvas.tokens.hover === t) canvas.tokens.hover = null; sfFire("hoverToken", t, false); };
 const sfReset = () => {
   sfFire("canvasTearDown"); sfTokens.length = 0; sfTimers = []; canvas.tokens.hover = null; canvas.tokens._draggedToken = null;
-  canvas.mousePosition = { x: 50, y: 50 }; ui.controls.tool = { name: "select", interaction: true }; settings.stackFanEnabled = true;
+  canvas.mousePosition = { x: 50, y: 50 }; ui.controls.tool = { name: "select", interaction: true };
+  Object.assign(settings, { stackFanEnabled: true, stackFanTrigger: "rest", stackFanDuration: 150, stackFanCount: false, stackFanRange: 100 });
 };
 const at = t => [t.position.x, t.position.y, t.mesh.position.x, t.mesh.position.y];
-settings.stackFanEnabled = false; settings.stackFanDelay = 600; settings.stackFanDistance = 30;
+const sfIdle = () => ({ pending: sf.state.pending, fan: sf.state.fan });
+const sfOpen = () => {
+  sfReset();
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  sfHover(a); sfAdvance(600); sfAdvance(200);
+  assert.ok(sf.state.fan); return { a, b };
+};
+/** Advance in ~frame-sized steps (the animation is time-based; coarse steps would skip phases). */
+const sfRun = (ms, step = 16) => { for (let left = ms; left > 0; left -= step) sfAdvance(Math.min(step, left)); };
+const sfChange = key => sfModule.default.settings.find(s => s.key === key).options.onChange(settings[key]);
+Object.assign(settings, { stackFanEnabled: false, stackFanDelay: 600, stackFanDistance: 30, stackFanTrigger: "rest",
+  stackFanDuration: 150, stackFanCount: false, stackFanRange: 100 });
 
 await test("stack fan: fanOffsets — hovered stays at 0, the other moves 30 % of its size; mixed sizes; deterministic", () => {
   const two = sf.fanOffsets([{ id: "a", width: 100, height: 100 }, { id: "b", width: 100, height: 100 }], "a", 30);
@@ -1166,7 +1196,7 @@ await test("stack fan: stackIds — centre distance relative to size, transitive
 await test("stack fan: setting off → hovering a stack does nothing", () => {
   sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 10);
   sfHover(sfTokens[0]); sfAdvance(1000);
-  assert.deepEqual(sf.state, { pending: false, fan: null });
+  assert.deepEqual(sfIdle(), { pending: false, fan: null });
   assert.equal(sfTicker.fns.length, 0);
 });
 await test("stack fan: after the delay the hovered token stays, the other is offset by 30 % — display only", () => {
@@ -1193,17 +1223,44 @@ await test("stack fan: hovering another member keeps the fan; pointer inside the
   assert.deepEqual(sf.state.fan, { hoveredId: "a", ids: ["a", "b"] }, "no re-layout");
   assert.deepEqual(at(b), [40, -20, 90, 30]);
 });
-await test("stack fan: pointer leaves → short grace, then collapse back to core", () => {
+await test("stack fan: pointer leaves → short grace, then it folds back with the same animation, then back to core", () => {
   const [a, b] = sfTokens;
-  canvas.mousePosition = { x: 500, y: 500 }; sfAdvance(16); sfAdvance(100);
-  assert.ok(sf.state.fan, "still open inside the grace period");
-  canvas.mousePosition = { x: 50, y: 50 }; sfAdvance(16); sfAdvance(300);
-  assert.ok(sf.state.fan, "coming back resets the grace period");
-  canvas.mousePosition = { x: 500, y: 500 }; canvas.tokens.hover = null; sfAdvance(16); sfAdvance(260);
-  assert.equal(sf.state.fan, null);
+  canvas.mousePosition = { x: 500, y: 500 }; sfRun(112);
+  assert.equal(sf.state.fans[0].goal, 1, "still open inside the grace period");
+  canvas.mousePosition = { x: 50, y: 50 }; sfRun(320);
+  assert.equal(sf.state.fans[0].goal, 1, "coming back resets the grace period");
+  canvas.mousePosition = { x: 500, y: 500 }; canvas.tokens.hover = null; sfRun(240);
+  assert.deepEqual(at(b), [40, -20, 90, 30], "nothing moves during the grace period");
+  sfRun(48);
+  assert.equal(sf.state.fans[0].goal, 0, "folding back");
+  assert.ok(b.position.x > 10 && b.position.x < 40 && b.position.y > -20 && b.position.y < 10, `eases back: ${at(b)}`);
+  assert.deepEqual(at(a), [0, 0, 50, 50], "the token that stayed doesn't move");
+  const flags = b.flags.length;
+  sfRun(160);
+  assert.equal(sf.state.fan, null, "gone once folded back");
+  assert.equal(b.flags.length, flags + 1);
   assert.deepEqual(b.flags.at(-1), { refreshPosition: true }); assert.deepEqual(a.flags.at(-1), { refreshPosition: true });
   assert.equal(sfTicker.fns.length, 0, "ticker stops");
   coreRefresh(b); assert.deepEqual(at(b), [10, 10, 60, 60], "no offset after collapse");
+});
+await test("stack fan: pointer comes back while it folds → opens again at once, without the delay", () => {
+  const { b } = sfOpen();
+  canvas.mousePosition = { x: 500, y: 500 }; sfRun(288);
+  const { p } = sf.state.fans[0];
+  assert.ok(p > 0 && p < 1, `half folded (${p})`);
+  canvas.mousePosition = { x: 50, y: 50 }; sfRun(16);
+  assert.equal(sf.state.fans[0].goal, 1, "turns around");
+  assert.ok(sf.state.fans[0].p > 0, "no jump back to the start");
+  sfRun(200);
+  assert.equal(sf.state.fans[0].p, 1); assert.deepEqual(at(b), [40, -20, 90, 30]);
+});
+await test("stack fan: animation duration 0 → opens and folds at once", () => {
+  sfReset(); settings.stackFanDuration = 0;
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  sfHover(a); sfAdvance(600);
+  assert.deepEqual(at(b), [40, -20, 90, 30], "fully open in the first frame");
+  canvas.mousePosition = { x: 500, y: 500 }; canvas.tokens.hover = null; sfRun(272);
+  assert.equal(sf.state.fan, null, "closed right after the grace period");
 });
 await test("stack fan: moving between members keeps the delay; leaving cancels it", async () => {
   sfReset();
@@ -1215,12 +1272,12 @@ await test("stack fan: moving between members keeps the delay; leaving cancels i
   sfReset();
   const c = sfToken("c", 0, 0); sfToken("d", 5, 5);
   sfHover(c); sfAdvance(300); sfUnhover(c); await tick(1); sfAdvance(1000);
-  assert.deepEqual(sf.state, { pending: false, fan: null });
+  assert.deepEqual(sfIdle(), { pending: false, fan: null });
 });
 await test("stack fan: single tokens, hidden-from-me and secret tokens don't form a stack", () => {
   sfReset();
   const lone = sfToken("lone", 500, 500); sfHover(lone); sfAdvance(1000);
-  assert.deepEqual(sf.state, { pending: false, fan: null });
+  assert.deepEqual(sfIdle(), { pending: false, fan: null });
   const a = sfToken("a", 0, 0); const inv = sfToken("inv", 5, 5, { visible: false });
   sfHover(a); assert.equal(sf.state.pending, false, "invisible token is no stack member");
   inv.visible = true; inv.document.isSecret = true;
@@ -1228,12 +1285,6 @@ await test("stack fan: single tokens, hidden-from-me and secret tokens don't for
   inv.document.isSecret = false; a.isInteractable = false;
   sfHover(a); assert.equal(sf.state.pending, false, "not interactable (layer/tool) → nothing");
 });
-const sfOpen = () => {
-  sfReset();
-  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
-  sfHover(a); sfAdvance(600); sfAdvance(200);
-  assert.ok(sf.state.fan); return { a, b };
-};
 await test("stack fan: collapse triggers — drag, member update/delete, Token HUD, tool, animation, setting off, teardown", () => {
   let { b } = sfOpen();
   sfFire("refreshToken", { isPreview: true, previewType: "dragging", document: { id: "b" } }, { refreshPosition: true });
@@ -1248,16 +1299,112 @@ await test("stack fan: collapse triggers — drag, member update/delete, Token H
   sfOpen(); settings.stackFanEnabled = false; sfModule.default.settings[0].options.onChange(false);
   assert.equal(sf.state.fan, null, "setting off"); assert.equal(sfTicker.fns.length, 0);
   ({ b } = sfOpen()); const flags = b.flags.length; sfFire("canvasTearDown");
-  assert.deepEqual(sf.state, { pending: false, fan: null }); assert.equal(b.flags.length, flags, "no redraw of torn-down tokens");
+  assert.deepEqual(sfIdle(), { pending: false, fan: null }); assert.equal(b.flags.length, flags, "no redraw of torn-down tokens");
 });
 await test("stack fan: a destroyed member doesn't throw — the fan just closes", () => {
   const { b } = sfOpen(); b.destroyed = true;
   sfAdvance(16); assert.equal(sf.state.fan, null);
   sfReset(); settings.stackFanEnabled = false;
 });
+await test("stack fan: helpers — easing, proximity falloff, distances, all stacks, top token", () => {
+  assert.equal(sf.approach(0, 1, 0, 150), 0, "no time → no step");
+  assert.equal(sf.approach(0.3, 1, 5, 0), 1, "duration 0 → at the goal");
+  const half = sf.approach(0, 1, 30, 150);
+  assert.ok(half > 0.5 && half < 0.6, `ease-out: fast at first (${half})`);
+  assert.equal(sf.approach(0, 1, 150, 150), 1, "98 % of the way after the duration, the rest snaps");
+  assert.ok(Math.abs(sf.approach(0.5, 0, 16, 150) - (0.5 * Math.exp(-4 * 16 / 150))) < 1e-12, "same curve backwards");
+  assert.equal(sf.proximity(0, 100), 1); assert.equal(sf.proximity(-3, 100), 1);
+  assert.equal(sf.proximity(100, 100), 0); assert.equal(sf.proximity(50, 0), 0);
+  assert.ok(Math.abs(sf.proximity(50, 100) - 0.5) < 1e-12, "cosine: half way = half open");
+  assert.ok(sf.proximity(20, 100) > sf.proximity(40, 100), "closer = further open");
+  const r = { x: 0, y: 0, w: 100, h: 100 };
+  assert.equal(sf.rectDistance({ x: 50, y: 50 }, r), 0); assert.equal(sf.rectDistance({ x: 130, y: 50 }, r), 30);
+  assert.equal(sf.rectDistance({ x: 130, y: 140 }, r), 50);
+  assert.ok(sf.insideArea({ x: 105, y: 50 }, [r]), "10 % margin"); assert.ok(!sf.insideArea({ x: 115, y: 50 }, [r]));
+  const c = (id, cx, cy, extra = {}) => ({ id, cx, cy, width: 100, height: 100, ...extra });
+  assert.deepEqual(sf.allStacks([c("a", 50, 50), c("b", 60, 60), c("lone", 400, 400), c("c", 800, 0), c("d", 810, 0)]),
+    [["a", "b"], ["c", "d"]]);
+  assert.equal(sf.topmost([c("a", 0, 0, { sort: 5 }), c("b", 0, 0, { sort: 9 }), c("c", 0, 0, { sort: 1, elevation: 10 })]).id, "c",
+    "elevation first, then sort");
+  const area = sf.stackArea([c("a", 50, 50), c("b", 60, 60)], new Map([["a", { dx: 0, dy: 0 }], ["b", { dx: 30, dy: -30 }]]));
+  assert.deepEqual(area, [{ x: 0, y: 0, w: 100, h: 100 }, { x: 10, y: 10, w: 100, h: 100 }, { x: 40, y: -20, w: 100, h: 100 }],
+    "real places + fully fanned places");
+});
+await test("stack fan: approach trigger — opens as far as the pointer is close, the top token stays, folds when it goes", () => {
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  assert.equal(sf.state.ticking, true, "stacks are watched without a hover");
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  canvas.mousePosition = { x: 400, y: 400 }; sfRun(250);
+  assert.deepEqual(sf.state.fans, [], "out of range: nothing");
+  sfHover(a); sfAdvance(1000); assert.equal(sf.state.pending, false, "hover events don't arm a delay");
+  canvas.mousePosition = { x: 160, y: 50 }; sfRun(400); // 20 px right of b's fully fanned place, range 100 px
+  const expected = 0.5 * (1 + Math.cos(Math.PI * 0.2));
+  const [fan] = sf.state.fans;
+  assert.equal(fan.anchorId, "a", "the token drawn on top stays");
+  assert.ok(Math.abs(fan.p - expected) < 0.02, `partly open: ${fan.p} ≈ ${expected}`);
+  assert.deepEqual(at(a), [0, 0, 50, 50]);
+  assert.ok(Math.abs(b.position.x - (10 + (30 * fan.p))) < 1e-9);
+  canvas.mousePosition = { x: 105, y: 105 }; sfRun(400); // inside b's real place
+  assert.equal(sf.state.fans[0].p, 1, "fully open over the stack");
+  assert.deepEqual(at(b), [40, -20, 90, 30]);
+  canvas.mousePosition = { x: 400, y: 400 }; sfRun(400);
+  assert.deepEqual(sf.state.fans, [], "folded back and handed to core");
+  assert.deepEqual(b.flags.at(-1), { refreshPosition: true });
+  assert.equal(sf.state.ticking, true, "still watching");
+});
+await test("stack fan: approach trigger — only the nearest stack opens; switching folds the other", () => {
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  sfToken("a", 0, 0); sfToken("b", 10, 10); const c = sfToken("c", 300, 0); sfToken("d", 310, 10);
+  canvas.mousePosition = { x: 150, y: 150 }; sfRun(400); // 40 px from stack 1's real places, ≥ 52 px from stack 2
+  assert.deepEqual(sf.state.fans.map(f => f.ids), [["a", "b"]]);
+  canvas.mousePosition = { x: 350, y: 50 }; sfRun(32);
+  const goals = Object.fromEntries(sf.state.fans.map(f => [f.ids.join(), f.goal]));
+  assert.equal(goals["a,b"], 0, "the first stack folds"); assert.equal(goals["c,d"], 1, "the one under the pointer opens");
+  sfRun(400); assert.deepEqual(sf.state.fans.map(f => f.ids), [["c", "d"]]);
+  canvas.tokens._draggedToken = {}; sfRun(32);
+  assert.deepEqual(sf.state.fans, [], "a drag snaps it back"); canvas.tokens._draggedToken = null;
+  canvas.mousePosition = { x: 900, y: 900 }; sfRun(250); // fresh scan with both stacks
+  c.visible = false; canvas.mousePosition = { x: 350, y: 50 }; sfRun(32); // stale scan, no hook
+  assert.deepEqual(sf.state.fans, [], "a stack that fell apart since the last scan doesn't open (no error)");
+  c.visible = true;
+});
+await test("stack fan: count badges — number on the top token's corner, fade while fanned, follow the stacks", () => {
+  sfReset(); settings.stackFanCount = true; sfChange("stackFanCount");
+  const a = sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 10); sfToken("lone", 500, 500);
+  sfRun(16);
+  let [badge] = sf.state.badges;
+  assert.equal(sf.state.badges.length, 1, "lone tokens get none");
+  assert.deepEqual(badge.ids, ["a", "b"]); assert.equal(sfBadgeText(badge), "2");
+  assert.equal(badge.node.parent?.parent, canvas.controls, "drawn above the tokens, in the controls layer");
+  assert.deepEqual([badge.node.position.x, badge.node.position.y], [100 - 6.6, 6.6], "top-right corner of the top token");
+  assert.equal(badge.alpha, 1);
+  sfToken("e", 5, 5); sfFire("createToken", { id: "e" }); sfRun(64);
+  [badge] = sf.state.badges;
+  assert.equal(sfBadgeText(badge), "3", "a token joins the stack"); assert.equal(sf.state.badges.length, 1);
+  sfHover(a); sfRun(600); sfRun(48);
+  const mid = sf.state.badges[0].alpha;
+  assert.ok(mid > 0 && mid < 1, `fades while the stack opens (${mid})`);
+  sfRun(200); assert.equal(sf.state.badges[0].alpha, 0, "invisible while fanned");
+  canvas.mousePosition = { x: 900, y: 900 }; canvas.tokens.hover = null; sfRun(600);
+  assert.equal(sf.state.fan, null); assert.equal(sf.state.badges[0].alpha, 1, "back when folded");
+  sfTokens.find(t => t.document.id === "e").visible = false; sfFire("sightRefresh"); sfRun(64);
+  assert.equal(sfBadgeText(sf.state.badges[0]), "2", "only tokens this user can see count");
+  const node = sf.state.badges[0].node;
+  settings.stackFanCount = false; sfChange("stackFanCount");
+  assert.deepEqual(sf.state.badges, []); assert.equal(node.destroyed, true);
+  assert.equal(sf.state.ticking, false, "nothing watched any more");
+  settings.stackFanCount = true; sfChange("stackFanCount"); sfRun(16);
+  const layer = sf.state.badges[0].node.parent;
+  sfFire("canvasTearDown");
+  assert.equal(layer.destroyed, true, "scene change removes the badge layer"); assert.equal(sf.state.ticking, false);
+  sfFire("canvasReady"); assert.equal(sf.state.ticking, true, "the next scene is watched again");
+  sfReset(); settings.stackFanEnabled = false; sfChange("stackFanEnabled");
+  assert.equal(sf.state.ticking, false);
+});
 globalThis.canvas = sfSavedCanvas;
 ui.controls = sfSavedControls;
 delete foundry.canvas;
+delete PIXI.Container; delete PIXI.Graphics;
 
 /* ---------- File Browser Preview ---------- */
 const fpModule = await import(pathToFileURL(join(ROOT, "scripts/features/file-picker-preview.js")).href);
