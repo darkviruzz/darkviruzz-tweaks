@@ -386,28 +386,43 @@ in Foundry.
 
 ### 10. Stacked Tokens Fan Out  ·  *any system · world (GM)*
 
-Tokens lying (almost) on top of each other are hard to pick. With this on, resting the mouse
-on such a stack spreads it out a little **on your own screen only**, so every token of it can
-be clicked — for the GM and for players alike.
+Tokens lying (almost) on top of each other are hard to pick. With this on, such a stack
+spreads out a little **on your own screen only**, so every token of it can be clicked — for the
+GM and for players alike — and folds back with the same smooth movement afterwards.
 
-**How it works:** a *stack* is the token under the mouse plus every token whose centre is
-closer to it than half the smaller token's width/height (and so on: A over B over C is one
-stack). Only tokens you can see and select or target count — hidden tokens you can't see,
-secret tokens and tokens on another layer or with a non-selecting tool are left out. When the
-mouse has rested on a stack for the **delay**, it fans out:
+**How it works:** a *stack* is a token plus every token whose centre is closer to it than half
+the smaller token's width/height (and so on: A over B over C is one stack). Only tokens you can
+see and select or target count — hidden tokens you can't see, secret tokens and tokens on
+another layer or with a non-selecting tool are left out.
 
-- the token **under the mouse never moves** — waiting and then clicking always selects the
-  token that was under the mouse;
-- every other token moves the **distance** (default 30 % of its own width/height) away, evenly
-  spread around it (two tokens: the other one moves up and to the right); with many tokens the
-  circle grows a little so they don't cover each other. The layout is always the same for the
-  same stack.
+**When it fans out** (setting *Fan out when*):
 
-While the stack is fanned out you can move the mouse onto any of its tokens and click, select
-or target it; the layout stays put. It folds back when the mouse leaves the fanned tokens (after
-a moment), you start dragging a token, a token of the stack moves, changes size, is hidden,
-deleted or animated, the Token HUD opens for one of them (it sits at the real position), you
-switch tool, layer or scene, or the GM switches the setting off.
+- **the mouse rests on the stack** (default): after the **delay** the stack opens around the
+  token under the mouse, which **never moves** — waiting and then clicking always selects the
+  token that was under the mouse. While it is open you can move the mouse onto any of its
+  tokens and click, select or target it; the layout stays put. When the mouse has left the
+  stack (its real place and its fanned-out place) for a moment, it folds back; move the mouse
+  back in while it folds and it opens again at once.
+- **the mouse approaches** — like the magnification of the macOS Dock: the closer the mouse
+  comes, the further the stack opens, fully once the mouse is over it (its real place or its
+  fanned-out place); no delay. The **approach range** sets where it starts (default: one token
+  width away). The token drawn on top stays where it is. Only the stack nearest to the mouse
+  opens; the others fold back.
+
+Either way every other token moves the **distance** (default 30 % of its own width/height)
+away, evenly spread around the token that stays (two tokens: the other one moves up and to the
+right); with many tokens the circle grows a little so they don't cover each other. The layout is
+always the same for the same stack. Opening and folding take the **animation duration**
+(default 150 ms, 0 = at once; they start fast and slow down at the end).
+
+A stack snaps back at once (without animation) when you start dragging a token, a token of the
+stack moves, changes size, is hidden, deleted or animated, the Token HUD opens for one of them
+(it sits at the real position), you switch tool, layer or scene, or the GM changes a setting.
+
+**Number of stacked tokens** (optional): a small round badge with the number of tokens sits on
+the top-right corner of the top token of every stack and fades out while that stack is fanned
+out. Only tokens you can see are counted (a hidden token never shows up in the number), and the
+badges are shown while the token layer is active with a selecting tool.
 
 Only the tokens' pictures (with border, bars, name, status icons and the clickable area) move:
 nothing is changed for real, nothing is sent to other players, and vision, light and the
@@ -415,9 +430,13 @@ tokens' real positions stay where they are.
 
 | Setting | Default | Effect |
 |---|---|---|
-| **Fan out stacked tokens** | off | Stacks of tokens spread apart while the mouse rests on them (each person sees it only on their own screen). |
-| **Delay (ms)** | 600 | How long the mouse has to rest on the stack (200–2000). |
+| **Fan out stacked tokens** | off | Stacks of tokens spread apart (each person sees it only on their own screen). |
+| **Fan out when** | the mouse rests on the stack (delay) | Or *the mouse approaches (like the macOS Dock)*. |
+| **Delay (ms)** | 600 | Resting trigger only: how long the mouse has to rest on the stack (200–2000). |
+| **Approach range (% of token size)** | 100 | Approach trigger only: how far from the stack it starts to open (25–300 % of the token's width/height). |
 | **Distance (% of token size)** | 30 | How far the tokens move apart (10–100 % of their width/height). |
+| **Animation duration (ms)** | 150 | How long fanning out and folding back take (0–1000; 0 = at once). |
+| **Show the number of stacked tokens** | off | A badge with the number of tokens on every stack; fades out while fanned out. |
 
 ### 11. File Browser Preview  ·  *any system · per-user (cache: world / GM)*
 

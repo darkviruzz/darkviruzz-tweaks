@@ -91,7 +91,7 @@ scripts/
     zero-hit-points.js          dnd5e: Unconscious at 0 HP + GM card Dead / Knocked out / Reset, massive damage (world/GM)
     pause-control.js            auto pause/unpause: world load, combat start, NPC turns, restore (world/GM)
     live-token-drag.js          everyone sees token drags live (world/GM; module socket)
-    token-stack-fan.js          stacked tokens fan out locally on mouse rest (world setting; display only)
+    token-stack-fan.js          stacked tokens fan out/in locally on mouse rest or approach, count badges (world setting; display only)
     file-picker-preview.js      File Browser hover preview, thumbnail cache, tile names (user + world)
     token-art-picker.js         Too Many Tokens art picker window + wildcard on placement (world + user)
     savage-attacker.js          dnd5e: Savage Attacker — pooled weapon dice once per turn + card button (world/GM)
@@ -915,12 +915,33 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   treating a `refreshToken` as the real token. `Token#animationContexts` (Map, any animation),
   `#movementAnimationPromise`.
 - Design decisions: a stack is transitive "centre distance < 0.5 × the smaller token's shorter side"
-  (`STACK_RATIO`); the hovered token gets offset exactly 0; the others sit on a "square ring" (directions
+  (`STACK_RATIO`); the token that stays (rest trigger: the hovered one; approach trigger: the topmost by
+  elevation, then sort) gets offset exactly 0; the others sit on a "square ring" (directions
   normalised to Chebyshev length 1, start up-right, even angles) with radius = distance % of each token's
-  own size, grown ×1.1 until neighbours are ≥ distance % apart; open = 140 ms ease-out via
-  `canvas.app.ticker` (never `Token#animate`); the ticker only runs while a fan is open (pointer check
-  with `canvas.mousePosition`, 250 ms grace, 10 % margin); hover events only arm the delay — an open fan
-  ignores them (a moved hit area can flicker hover).
+  own size, grown ×1.1 until neighbours are ≥ distance % apart; shown offset = full offset × progress p
+  (0–1) via `canvas.app.ticker` (never `Token#animate`).
+- **Rework 2026-12-03 (fan-in, approach trigger, count badges; NOT tested on the table yet):** p moves
+  towards a goal with an exponential ease-out (`p = goal + (p − goal)·e^(−4·dt/duration)`, snap below 2 %) —
+  continuous when the goal flips half-way, so a folding fan can turn around without a jump. Several fans
+  may exist at once (`fans` Map by sorted-id key: one opening while another folds). The pointer test uses
+  the stack's AREA = every member's real rect + its fully fanned rect (10 % margin) — static geometry, so
+  the shown position never feeds back into the open/close decision (no oscillation). Rest trigger: goal 1
+  while the pointer is in the area, 0 after a 250 ms grace (re-arms the delay for a token hovered
+  meanwhile); hover events only arm the delay and are ignored while a fan is open or for fan members.
+  Approach trigger: only the stack nearest to the pointer gets goal = cosine falloff of the distance to
+  its area over *range* % of the anchor's shorter side; every other fan folds. Hard ends (drag, member
+  update/delete/animation, HUD, tool/layer, settings) still snap at once. Stacks for the approach trigger
+  and the badges are re-detected by a ticker that runs while watched (≤ 200 ms, ≥ 50 ms after
+  `create/update/deleteToken` or `sightRefresh`).
+- **Badges (14.370):** PIXI is v7 in Foundry 14 (core draws with `beginFill().lineStyle().drawCircle()`,
+  e.g. `Token#_drawTargetPips`, `ResizeHandle`). `canvas.dimensions.uiScale` = `grid.size / 100 ×
+  core.uiConfig.uiScale` (`Canvas#getDimensions`); token status icons are `20 × uiScale`. `PreciseText`
+  = `foundry.canvas.containers.PreciseText` (a `PIXI.Text` at resolution 2), `PreciseText.getTextStyle(options)`
+  clones `CONFIG.canvasTextStyle` (Signika 36, white, stroke #111, drop shadow) and copies the options;
+  the stroke is adaptive only when `stroke` isn't passed. `ControlsLayer#_tearDown` clears only its own
+  children (select, doors, pings, cursors, rulers) — a container a module adds to `canvas.controls` survives
+  scene changes and must be destroyed in `canvasTearDown`. `Hooks.callAll("sightRefresh", visibilityGroup)`
+  after each visibility refresh.
 - **Untested at the table:** how it feels (delay, ease, grace), whether hover flickers when a member's
   hit area moves under a resting pointer, interaction with the Token HUD / targeting (T key) and with
   Live Token Drag on receivers (both features write `token.position`; a stack member that someone else is
@@ -928,6 +949,38 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   and `TokenLayer#_onDropActiveEffect`, which mixes the quadtree
   (document bounds) with hit areas in container coordinates (a dropped effect on a fanned member's moved
   part may miss).
+
+### Undo (Ctrl+Z) of token changes in core (verified 2026-12-03 against the 14.370 client source)
+
+> A *movement undo* feature was discussed on 2026-12-03 and dropped: the user said core's Ctrl+Z is enough and is
+> used at the table. These facts stay as reference in case it comes back.
+
+- Keybinding `core.undo` = **Ctrl+Z, `uneditable`** (`client/helpers/interaction/client-keybindings.mjs`) →
+  `canvas.activeLayer._onUndoKey()` → `PlaceablesLayer#undoHistory()`
+  (`client/canvas/layers/base/placeables-layer.mjs`). Players can't undo while the game is paused (warning).
+- **History = per client, per layer, in memory:** `layer.history` (max 100 entries, LIFO, cleared in
+  `_tearDown` = on every scene change / reload). Entries are recorded in `Scene#_preCreate/_preUpdate/
+  _preDeleteDescendantDocuments` only when `userId === game.userId`, the scene is viewed and `!options.isUndo`
+  → each user can undo only their OWN changes, made on this client since the scene was loaded. A GM cannot undo
+  a player's move this way. One entry per operation (a group drag = one entry with all tokens); Ctrl+Z pops
+  the newest entry of the LAYER — not per token, ignoring the selection, and it also undoes non-movement
+  changes (HUD edits, create, delete).
+- `TokenLayer#storeHistory` (`client/canvas/layers/tokens.mjs`) skips stop/pause/resume/clear-movement updates,
+  strips `actorData`/`delta`/`_regions`, and for a movement stores undo options `{movement: {[id]: {waypoints:
+  [{...movement.origin, action: "displace"}], method: "undo"}}, diff: false, animate: false}` (teleports back to
+  where THAT movement started) plus the old `_movementHistory` if the movement was recorded (in combat) — so an
+  undone move gives the spent combat movement back. Undo updates carry `isUndo: true`; `TokenDocument` treats
+  `method "undo"` / `isUndo` as `displace` and doesn't record them.
+- `TokenDocument#revertRecordedMovement(movementId?)` exists (displaces to the waypoint before that movement in
+  `_source._movementHistory`, rolls the history back, `isUndo: true`) but nothing in core's UI calls it.
+  `_movementHistory` is only recorded while the token's combat has started (`_shouldRecordMovementHistory`),
+  waypoints carry `movementId` and `userId` (who moved it; `common/documents/token.mjs` schema). 14.370
+  `Combat#_clearMovementHistoryOnStartTurn` = `clearMovementHistories()` for ALL combatants at every turn start →
+  in combat a token's `_movementHistory` holds exactly its moves since the current turn began, with the mover —
+  stored in the document, so it survives reloads and is visible to the GM for every token.
+- `Hooks.callAll("moveToken", document, movement, operation, user)` fires on every client after a movement
+  update (`movement.origin`, `.passed`, `.method`, `.id`, `.recorded`) — a GM client could keep its own log of
+  everyone's moves from it.
 
 ### File Browser / FilePicker (feature *File Browser Preview*, verified 2026-10-25)
 
@@ -1385,7 +1438,7 @@ against the 14.370 client source and the dnd5e 6.0.6 bundle):
 | Dropping to 0 Hit Points | `zeroHitPoints` | `features/zero-hit-points.js` | dnd5e 6.x (5.3 same shapes) | world | `zeroHpEnabled` (off); effect flag `zeroHp` `{mode: "auto" \| "knockedOut"}` on dnd5e's static Unconscious status effect; GM card flag `zeroHp` `{entries: [{actor, token, name, img, massive: {remaining, max} \| null, origin}], origin}`; update options `[MODULE_ID].zeroHp` = `{amount, origin}` (damage, set in `preUpdateActor`) or `{own: true}` (our writes, ignored) |
 | Pause Control | `pauseControl` | `features/pause-control.js` | any | world | `pauseUnpauseOnLoad`, `pauseUnpauseOnCombatStart`, `pauseDuringNpcTurns`, `pauseRestoreAfterCombat` (all off) |
 | Live Token Drag | `liveTokenDrag` | `features/live-token-drag.js` | any | world | `liveDragEnabled` (off), `liveDragShiftOnly` (off) |
-| Stacked Tokens Fan Out | `tokenStackFan` | `features/token-stack-fan.js` | any | world (computed locally per client) | `stackFanEnabled` (off), `stackFanDelay` (600 ms, 200–2000), `stackFanDistance` (30 %, 10–100) — display only, no socket, no writes |
+| Stacked Tokens Fan Out | `tokenStackFan` | `features/token-stack-fan.js` | any | world (computed locally per client) | `stackFanEnabled` (off), `stackFanTrigger` (`rest` / `approach`, default `rest`), `stackFanDelay` (600 ms, 200–2000, rest only), `stackFanRange` (100 %, 25–300, approach only), `stackFanDistance` (30 %, 10–100), `stackFanDuration` (150 ms, 0–1000), `stackFanCount` (off — count badges in `canvas.controls`) — display only, no socket, no writes |
 | File Browser Preview | `filePickerPreview` | `features/file-picker-preview.js` | any | user + world | `filePreviewHover` (off, user), `filePreviewSize` (384, user), `filePreviewTileNames` (off, user), `filePreviewThumbCache` (off, world), `filePreviewThumbMinKB` (250, world) — thumbnails in `modules/<id>/storage/thumbs/` (`persistentStorage: true`) |
 | Savage Attacker | `savageAttacker` | `features/savage-attacker.js` | dnd5e | world | `savageAttackerMode` (`off` / `auto` / `button`, default `off`); roll option `[MODULE_ID].savage`; actor flag `savageAttackerTurn` (`<combat>:<round>:<turn>`) |
 | Weapon Mastery | `weaponMastery` | `features/weapon-mastery.js` (+ `lib/attack-roll.js`, `lib/rsr-sections.js`, `lib/socket.js`) | dnd5e 5.3/6.x | world | `weaponMasteryEnabled` (off), `weaponMasteryMacro<Mastery>` × 8 (`""` = no macro); effect flag `weaponMastery` `{mastery, source, message, target?}`; attack-message flag `weaponMastery.done.<row>.<mastery>` (true / "requested" / false = undone) + `weaponMastery.undo.<row>.<mastery>` (revert data; row = `t#` or the flag-safe token UUID of a selected token) — once per row, GM Undo in the tray; save-request flag `weaponMasterySave`; attack roll option `[MODULE_ID].weaponMasteryConsume`; socket `{action: "use", messageId}` player → active GM |
