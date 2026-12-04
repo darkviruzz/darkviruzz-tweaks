@@ -397,23 +397,29 @@ another layer or with a non-selecting tool are left out.
 
 **When it fans out** (setting *Fan out when*):
 
-- **the mouse rests on the stack** (default): after the **delay** the stack opens around the
-  token under the mouse, which **never moves** — waiting and then clicking always selects the
-  token that was under the mouse. While it is open you can move the mouse onto any of its
-  tokens and click, select or target it; the layout stays put. When the mouse has left the
-  stack (its real place and its fanned-out place) for a moment, it folds back; move the mouse
-  back in while it folds and it opens again at once.
-- **the mouse approaches** — like the magnification of the macOS Dock: the closer the mouse
-  comes, the further the stack opens, fully once the mouse is over it (its real place or its
-  fanned-out place); no delay. The **approach range** sets where it starts (default: one token
-  width away). The token drawn on top stays where it is. Only the stack nearest to the mouse
-  opens; the others fold back.
+- **the mouse approaches** (default) — the closer the mouse comes, the further the stack opens,
+  fully once the mouse is over it (its real place or its fanned-out place); no delay, a bit like
+  the magnification of the macOS Dock. The **approach range** sets where it starts (default: one
+  token width away), the **approach curve** how: 1 = evenly over the whole range, higher = the
+  stack stays closed longer and opens late and quickly close to it (default 3). The token drawn
+  on top stays where it is. Only the stack nearest to the mouse opens; the others fold back.
+- **the mouse rests on the stack**: after the **delay** the stack opens around the token under
+  the mouse, which **never moves** — waiting and then clicking always selects the token that was
+  under the mouse. While it is open you can move the mouse onto any of its tokens and click,
+  select or target it; the layout stays put. When the mouse has left the stack (its real place
+  and its fanned-out place) for a moment, it folds back; move the mouse back in while it folds
+  and it opens again at once.
 
-Either way every other token moves the **distance** (default 30 % of its own width/height)
-away, evenly spread around the token that stays (two tokens: the other one moves up and to the
-right); with many tokens the circle grows a little so they don't cover each other. The layout is
-always the same for the same stack. Opening and folding take the **animation duration**
-(default 150 ms, 0 = at once; they start fast and slow down at the end).
+**Where the tokens go:** every token moves away from the token that stays **in the direction in
+which it already lies** — a token lying up-left goes further up-left, a column of tokens fans out
+along the column, in order — just far enough that every two tokens of the stack are at least the
+**distance** apart (default 50 % of their width/height; tokens that already lie that far apart stay
+where they are). Tokens lying exactly on top of each other go into free directions (the first one
+up and to the right), away from the other tokens. Nearby tokens that are **not** part of the stack
+are avoided where possible — but only tokens you can see, so the layout never gives a hidden token
+away. A smaller token under a bigger one comes out from under it far enough to be clicked. The
+layout is always the same for the same situation. Opening and folding take the **animation
+duration** (default 150 ms, 0 = at once; they start fast and slow down at the end).
 
 A stack snaps back at once (without animation) when you start dragging a token, a token of the
 stack moves, changes size, is hidden, deleted or animated, the Token HUD opens for one of them
@@ -428,13 +434,19 @@ Only the tokens' pictures (with border, bars, name, status icons and the clickab
 nothing is changed for real, nothing is sent to other players, and vision, light and the
 tokens' real positions stay where they are.
 
+**Settings:** only the switch is in the module settings. Below it, **Configure…** opens a small
+window with all other settings: **Apply** saves them and keeps the window open, so you can try
+them on the canvas right away (**Save and close**, **Defaults** resets the fields). Settings the
+chosen trigger doesn't use are greyed out.
+
 | Setting | Default | Effect |
 |---|---|---|
-| **Fan out stacked tokens** | off | Stacks of tokens spread apart (each person sees it only on their own screen). |
-| **Fan out when** | the mouse rests on the stack (delay) | Or *the mouse approaches (like the macOS Dock)*. |
+| **Fan out stacked tokens** | off | Stacks of tokens spread apart (each person sees it only on their own screen). In the module settings. |
+| **Fan out when** | the mouse approaches | Or *the mouse rests on the stack (delay)*. In the *Configure…* window, like all settings below. |
 | **Delay (ms)** | 600 | Resting trigger only: how long the mouse has to rest on the stack (200–2000). |
 | **Approach range (% of token size)** | 100 | Approach trigger only: how far from the stack it starts to open (25–300 % of the token's width/height). |
-| **Distance (% of token size)** | 30 | How far the tokens move apart (10–100 % of their width/height). |
+| **Approach curve** | 3 | Approach trigger only: 1 = opens evenly over the range, up to 6 = opens late and quickly near the stack. |
+| **Distance (% of token size)** | 50 | How far apart the tokens are at least once fanned out (50–100 %; 100 = side by side). |
 | **Animation duration (ms)** | 150 | How long fanning out and folding back take (0–1000; 0 = at once). |
 | **Show the number of stacked tokens** | off | A badge with the number of tokens on every stack; fades out while fanned out. |
 

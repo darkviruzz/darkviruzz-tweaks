@@ -4,6 +4,28 @@ All notable changes to **Darkviruzz Tweaks & QoL**. The release workflow publish
 section of the released version as the GitHub release notes, so write entries for players
 and GMs, not for developers.
 
+## [1.14.0] — 2026-12-04
+
+### Changed
+- **Stacked Tokens Fan Out: tokens move in the direction in which they lie.** A token lying up-left
+  of the top token now moves further up-left instead of jumping to the right; a column of tokens
+  fans out along the column, in order. Tokens lying exactly on top of each other go into free
+  directions. Nearby tokens that aren't part of the stack are avoided where possible (only tokens
+  you can see, so hidden tokens are never given away), and a smaller token under a bigger one comes
+  out from under it far enough to be clicked.
+- **Stacked Tokens Fan Out: *Distance* is now the minimum gap** between the fanned tokens, 50–100 %
+  of their size (default 50 %). Tokens that already lie that far apart stay where they are; stored
+  values below 50 % act as 50 %.
+- **Stacked Tokens Fan Out: "the mouse approaches" is the default trigger.**
+- **Stacked Tokens Fan Out: settings in their own window.** Only the switch stays in the module
+  settings; *Configure…* below it opens a small window with all other settings. **Apply** saves
+  them and keeps the window open, so you can try them on the canvas right away. Settings the chosen
+  trigger doesn't use are greyed out.
+
+### Added
+- **Stacked Tokens Fan Out: approach curve** (default 3): 1 = the stack opens evenly as the mouse
+  comes closer; higher = it stays closed longer and opens late and quickly, close to the stack.
+
 ## [1.13.0] — 2026-12-04
 
 ### Changed

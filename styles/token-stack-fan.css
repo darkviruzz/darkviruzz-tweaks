@@ -1,0 +1,23 @@
+/* Stacked Tokens Fan Out — tuning window */
+.dt-stack-fan-tuning .dt-sf-tuning {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.dt-stack-fan-tuning .dt-sf-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+/* Settings the chosen trigger doesn't use. */
+.dt-stack-fan-tuning .form-group.dt-sf-unused {
+  opacity: 0.45;
+}
+.dt-stack-fan-tuning .form-footer {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.dt-stack-fan-tuning .form-footer button {
+  flex: 1;
+}

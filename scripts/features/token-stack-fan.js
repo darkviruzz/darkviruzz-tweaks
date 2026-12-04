@@ -6,14 +6,22 @@
  * Tokens that lie (almost) on top of each other fan out for one person only, so every token of the
  * stack can be clicked, and fold back ("fan in") with the same animation afterwards. Two triggers:
  *
- *  - rest (default): the mouse rests on the stack for a delay; the token under the mouse never
- *    moves — waiting and then clicking always selects the token that was under the mouse. The fan
- *    folds back when the pointer has left the stack's area for a short grace period; coming back
- *    while it folds opens it again at once.
- *  - approach: like the magnification of the macOS Dock — the closer the pointer comes to a stack,
- *    the further it is fanned out (fully once the pointer is over it). The token drawn on top stays.
+ *  - approach (default): like the magnification of the macOS Dock — the closer the pointer comes to a
+ *    stack, the further it is fanned out (fully once the pointer is over it), shaped by an adjustable
+ *    curve (higher = opens later). The token drawn on top stays.
+ *  - rest: the mouse rests on the stack for a delay; the token under the mouse never moves — waiting
+ *    and then clicking always selects the token that was under the mouse. The fan folds back when the
+ *    pointer has left the stack's area for a short grace period; coming back while it folds opens it
+ *    again at once.
  *
- * Every other token moves a configurable share of its own size away (default 30 %). The animation
+ * Only the on/off switch sits in the settings tab; everything else is edited in a small tuning window
+ * (button under the switch) with Apply, so the GM can try values on the canvas without reopening the
+ * settings. Settings the chosen trigger doesn't use are greyed out there.
+ *
+ * Every other token moves away from the token that stays in the direction in which it already lies (members
+ * exactly on it go into free directions), until every two tokens of the stack are at least the configured
+ * share of their size apart (default 50 %); nearby visible tokens outside the stack are avoided. The layout
+ * is the pure function in `lib/stack-fan-layout.js`. The animation
  * (open and close) eases out over a configurable duration (exponential approach, so a fan can turn
  * around half-way without a jump). Optionally a small badge with the number of stacked tokens sits
  * on every stack and fades out while it is fanned.
@@ -36,19 +44,19 @@
  */
 
 import { MODULE_ID } from "../constants.js";
+import { fanLayout } from "../lib/stack-fan-layout.js";
 
 const KEY_ENABLED  = "stackFanEnabled";
 const KEY_TRIGGER  = "stackFanTrigger";
 const KEY_DELAY    = "stackFanDelay";
 const KEY_RANGE    = "stackFanRange";
+const KEY_CURVE    = "stackFanCurve";
 const KEY_DISTANCE = "stackFanDistance";
 const KEY_DURATION = "stackFanDuration";
 const KEY_COUNT    = "stackFanCount";
 
 /** Two tokens are "stacked" when their centres are closer than this share of the smaller token's shorter side. */
 const STACK_RATIO = 0.5;
-/** Fan direction of the first other token: up-right (canvas y grows downwards). */
-const START_ANGLE = -Math.PI / 4;
 /** Rest trigger: the pointer may leave the stack's area this long before the fan folds back, ms. */
 const GRACE_MS = 250;
 /** Extra margin around the stack's area (share of each token's shorter side). */
@@ -69,6 +77,9 @@ const enabled = () => !!setting(KEY_ENABLED);
 const approachMode = () => setting(KEY_TRIGGER) === "approach";
 const showCount = () => !!setting(KEY_COUNT);
 const duration = () => Math.max(0, Number(setting(KEY_DURATION)) || 0);
+const curve = () => Math.max(1, Number(setting(KEY_CURVE)) || 1);
+/** Minimum spacing as a share of the token size; never below 0.5 (closer tokens would still count as a stack). */
+const share = () => Math.min(100, Math.max(50, Number(setting(KEY_DISTANCE)) || 50)) / 100;
 
 /** Time source and timers — replaceable by the tests. */
 const clock = {
@@ -80,53 +91,6 @@ const clock = {
 /* -------------------------------------------- */
 /*  Pure geometry                               */
 /* -------------------------------------------- */
-
-const round9 = v => Math.round(v * 1e9) / 1e9;
-const byOrder = (a, b) => ((a.sort ?? 0) - (b.sort ?? 0)) || String(a.id).localeCompare(String(b.id));
-
-/** A direction on the unit "square ring": diagonals become (±1, ±1), axes (±1, 0) / (0, ±1). */
-function squareDirection(angle) {
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const max = Math.max(Math.abs(cos), Math.abs(sin));
-  return { x: round9(cos / max), y: round9(sin / max) };
-}
-
-/** Smallest Chebyshev distance between any two of the directions scaled by r (in token sizes). */
-function minSpacing(directions, r) {
-  let min = Infinity;
-  for (let i = 0; i < directions.length; i++) {
-    for (let j = i + 1; j < directions.length; j++) {
-      const d = Math.max(Math.abs(directions[i].x - directions[j].x), Math.abs(directions[i].y - directions[j].y)) * r;
-      min = Math.min(min, d);
-    }
-  }
-  return min;
-}
-
-/**
- * Display offsets of a fully fanned stack.
- * @param {{id: string, width: number, height: number, sort?: number}[]} members  sizes in px
- * @param {string} anchorId    the token that stays — its offset is always exactly 0
- * @param {number} percent     distance between neighbours, in percent of each token's own size
- * @returns {Map<string, {dx: number, dy: number}>}  px
- */
-function fanOffsets(members, anchorId, percent) {
-  const share = Math.max(0, Number(percent) || 0) / 100;
-  const offsets = new Map();
-  for (const m of members) if (m.id === anchorId) offsets.set(m.id, { dx: 0, dy: 0 });
-  const others = members.filter(m => m.id !== anchorId).sort(byOrder);
-  if (!others.length) return offsets;
-  const directions = others.map((_, i) => squareDirection(START_ANGLE + ((2 * Math.PI * i) / others.length)));
-  // Every token is ≥ share away from the anchor; grow the ring until neighbours are too.
-  let r = share;
-  for (let k = 0; (k < 40) && share && (minSpacing(directions, r) < share - 1e-9); k++) r *= 1.1;
-  others.forEach((m, i) => offsets.set(m.id, {
-    dx: round9(directions[i].x * r * m.width),
-    dy: round9(directions[i].y * r * m.height)
-  }));
-  return offsets;
-}
 
 /**
  * The stack around a token: every candidate connected to it by "centres closer than STACK_RATIO ×
@@ -205,11 +169,15 @@ function insideArea(point, rects) {
   });
 }
 
-/** Approach trigger: how far a stack is fanned (0–1) for a pointer this far away (cosine falloff, like the Dock). */
-function proximity(distance, range) {
+/**
+ * Approach trigger: how far a stack is fanned (0–1) for a pointer this far away. A cosine falloff over the range,
+ * raised to the power `exponent`: 1 = opens evenly over the whole range, higher = stays closed longer and opens
+ * late and quickly near the stack.
+ */
+function proximity(distance, range, exponent = 1) {
   if (!(distance > 0)) return 1;
   if (!(range > 0) || (distance >= range)) return 0;
-  return 0.5 * (1 + Math.cos(Math.PI * (distance / range)));
+  return (0.5 * (1 + Math.cos(Math.PI * (distance / range)))) ** Math.max(1, Number(exponent) || 1);
 }
 
 /**
@@ -252,6 +220,31 @@ function currentStack(token) {
 
 /** Approach trigger: the distance (px) at which a stack starts to open. */
 const rangeOf = anchor => ((Math.max(0, Number(setting(KEY_RANGE)) || 0) / 100) * Math.min(anchor.width, anchor.height));
+
+/**
+ * Visible tokens outside the stack near it — the layout avoids covering them. Only tokens this user SEES:
+ * avoiding a hidden token would give it away.
+ */
+function obstaclesAround(members) {
+  const ids = new Set(members.map(m => m.id));
+  const reach = 1.5 * Math.max(...members.map(m => Math.max(m.width, m.height)));
+  const x0 = Math.min(...members.map(m => m.cx - (m.width / 2))) - reach;
+  const x1 = Math.max(...members.map(m => m.cx + (m.width / 2))) + reach;
+  const y0 = Math.min(...members.map(m => m.cy - (m.height / 2))) - reach;
+  const y1 = Math.max(...members.map(m => m.cy + (m.height / 2))) + reach;
+  const list = [];
+  for (const token of canvas.tokens?.placeables ?? []) {
+    if (!token?.document || token.destroyed || token.isPreview || ids.has(token.document.id)) continue;
+    if (!token.visible || (token.renderable === false)) continue;
+    const o = describe(token);
+    if ((o.cx + (o.width / 2) < x0) || (o.cx - (o.width / 2) > x1) || (o.cy + (o.height / 2) < y0) || (o.cy - (o.height / 2) > y1)) continue;
+    list.push(o);
+  }
+  return list;
+}
+
+/** Full display offsets of a stack around the token that stays. */
+const layout = (members, anchorId) => fanLayout({ members, anchorId, obstacles: obstaclesAround(members), share: share() });
 
 const dragging = () => !!canvas.tokens?._draggedToken;
 
@@ -339,7 +332,7 @@ function createFan(ids, anchorId, goal) {
   const anchor = members.find(m => m.id === anchorId);
   if (!anchor || (members.length < 2)) return null; // a stale scan: a token was deleted, hidden or moved meanwhile
   for (const other of [...fans.values()]) if (ids.some(id => other.members.has(id))) finish(other);
-  const offsets = fanOffsets(members, anchorId, setting(KEY_DISTANCE));
+  const offsets = layout(members, anchorId);
   const fan = { key: keyOf(ids), anchorId, members: offsets, rects: stackArea(members, offsets), range: rangeOf(anchor),
     p: 0, goal, last: clock.now(), outSince: null, tool: ui.controls?.tool?.name };
   fans.set(fan.key, fan);
@@ -418,7 +411,7 @@ function rescan(now) {
   scanned.stacks = allStacks(list).map(ids => {
     const members = ids.map(id => byId.get(id));
     const anchor = topmost(members);
-    const offsets = fanOffsets(members, anchor.id, setting(KEY_DISTANCE));
+    const offsets = layout(members, anchor.id);
     return { key: keyOf(ids), ids, anchor, rects: stackArea(members, offsets), range: rangeOf(anchor) };
   });
   if (showCount()) syncBadges();
@@ -437,7 +430,7 @@ function approachGoals() {
       if ((d < range) && (!best || (d < best.d))) best = { stack, d, range };
     }
   }
-  const goal = best ? proximity(best.d, best.range) : 0;
+  const goal = best ? proximity(best.d, best.range, curve()) : 0;
   for (const fan of fans.values()) fan.goal = (fan.key === best?.stack.key) ? goal : 0;
   if (best && (goal > 0) && !fans.has(best.stack.key)) createFan(best.stack.ids, best.stack.anchor.id, goal);
 }
@@ -647,8 +640,205 @@ function onSettingChange() {
   } catch (err) { console.error(`${MODULE_ID} | Stacked Tokens Fan Out: setting change failed`, err); }
 }
 
+/* -------------------------------------------- */
+/*  Tuning window                               */
+/* -------------------------------------------- */
+
+/** Settings edited in the tuning window (not in the settings tab), in display order. */
+const TUNE_KEYS = [KEY_TRIGGER, KEY_DELAY, KEY_RANGE, KEY_CURVE, KEY_DISTANCE, KEY_DURATION, KEY_COUNT];
+/** Settings that only matter for one trigger: greyed out for the other. */
+const ONLY_FOR = { [KEY_DELAY]: "rest", [KEY_RANGE]: "approach", [KEY_CURVE]: "approach" };
+
+let TuningClass = null;
+
+const settingConfig = key => game.settings.settings.get(`${MODULE_ID}.${key}`);
+
+/** A form group for one of our settings, built like core's SettingsConfig builds it. */
+function tuneGroup(key, value) {
+  const config = settingConfig(key);
+  const fields = foundry.data.fields;
+  let field;
+  let classes = [];
+  if (config.type === Boolean) field = new fields.BooleanField({ initial: config.default });
+  else if (config.type === Number) {
+    field = new fields.NumberField({ required: true, initial: config.default, ...(config.range ?? {}) });
+  } else {
+    const choices = Object.fromEntries(Object.entries(config.choices ?? {}).map(([k, v]) => [k, game.i18n.localize(v)]));
+    field = new fields.StringField({ required: true, initial: config.default, choices });
+  }
+  if (ONLY_FOR[key]) classes = ["dt-sf-only", `dt-sf-only-${ONLY_FOR[key]}`];
+  const group = field.toFormGroup(
+    { label: game.i18n.localize(config.name), hint: game.i18n.localize(config.hint), classes },
+    { name: key, value }
+  );
+  group.dataset.key = key;
+  return group;
+}
+
+/** Read the window's inputs. */
+function readTuning(root) {
+  const values = {};
+  for (const key of TUNE_KEYS) {
+    const input = root.querySelector(`[name="${key}"]`);
+    if (!input) continue;
+    const config = settingConfig(key);
+    if (config.type === Boolean) values[key] = !!input.checked;
+    else if (config.type === Number) values[key] = Number(input.value);
+    else values[key] = String(input.value);
+  }
+  return values;
+}
+
+/** Fill the window's inputs (e.g. with the defaults). */
+function fillTuning(root, values) {
+  for (const [key, value] of Object.entries(values)) {
+    const input = root.querySelector(`[name="${key}"]`);
+    if (!input) continue;
+    if (settingConfig(key).type === Boolean) input.checked = !!value;
+    else input.value = value;
+  }
+  greyUnused(root);
+}
+
+/** Grey out (and disable) the settings the chosen trigger doesn't use. */
+function greyUnused(root) {
+  const trigger = root.querySelector(`[name="${KEY_TRIGGER}"]`)?.value;
+  for (const group of root.querySelectorAll(".dt-sf-only")) {
+    const unused = ONLY_FOR[group.dataset.key] !== trigger;
+    group.classList.toggle("dt-sf-unused", unused);
+    for (const input of group.querySelectorAll("input, select, range-picker")) input.disabled = unused;
+  }
+}
+
+/** Save every changed value; each change re-applies the feature at once (onChange). */
+async function saveTuning(root) {
+  const values = readTuning(root);
+  for (const [key, value] of Object.entries(values)) {
+    if (setting(key) !== value) await game.settings.set(MODULE_ID, key, value);
+  }
+}
+
+function tuningClass() {
+  if (TuningClass) return TuningClass;
+  const { ApplicationV2 } = foundry.applications.api;
+
+  TuningClass = class StackFanTuning extends ApplicationV2 {
+    static DEFAULT_OPTIONS = {
+      id: "dt-stack-fan-tuning",
+      classes: ["dt-stack-fan-tuning"],
+      window: { icon: "fa-solid fa-layer-group" },
+      position: { width: 520, height: "auto" },
+      actions: {
+        apply: StackFanTuning.#onApply,
+        save: StackFanTuning.#onSave,
+        defaults: StackFanTuning.#onDefaults
+      }
+    };
+
+    get title() {
+      return game.i18n.localize("DT.StackFan.Tuning.Title");
+    }
+
+    async _renderHTML() {
+      const root = document.createElement("div");
+      root.classList.add("dt-sf-tuning");
+      const intro = document.createElement("p");
+      intro.classList.add("hint");
+      intro.textContent = game.i18n.localize("DT.StackFan.Tuning.Intro");
+      root.append(intro);
+      const body = document.createElement("div");
+      body.classList.add("dt-sf-fields");
+      for (const key of TUNE_KEYS) body.append(tuneGroup(key, setting(key)));
+      root.append(body);
+      const footer = document.createElement("footer");
+      footer.classList.add("form-footer");
+      for (const [action, icon, label] of [
+        ["defaults", "fa-solid fa-arrow-rotate-left", "DT.StackFan.Tuning.Defaults"],
+        ["apply", "fa-solid fa-check", "DT.StackFan.Tuning.Apply"],
+        ["save", "fa-solid fa-floppy-disk", "DT.StackFan.Tuning.Save"]
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.action = action;
+        const i = document.createElement("i");
+        i.className = icon;
+        const span = document.createElement("span");
+        span.textContent = game.i18n.localize(label);
+        button.append(i, span);
+        footer.append(button);
+      }
+      root.append(footer);
+      root.querySelector(`[name="${KEY_TRIGGER}"]`)?.addEventListener("change", () => greyUnused(root));
+      greyUnused(root);
+      return root;
+    }
+
+    _replaceHTML(result, content) {
+      content.replaceChildren(result);
+    }
+
+    static async #onApply() {
+      await saveTuning(this.element);
+      ui.notifications?.info(game.i18n.localize("DT.StackFan.Tuning.Applied"));
+    }
+
+    static async #onSave() {
+      await saveTuning(this.element);
+      await this.close();
+    }
+
+    static #onDefaults() {
+      fillTuning(this.element, Object.fromEntries(TUNE_KEYS.map(key => [key, settingConfig(key).default])));
+    }
+  };
+  return TuningClass;
+}
+
+/** Open the tuning window (GM only — the settings are world settings). */
+function openTuning() {
+  if (!game.user?.isGM) return null;
+  const app = foundry.applications.instances?.get("dt-stack-fan-tuning") ?? new (tuningClass())();
+  app.render({ force: true });
+  return app;
+}
+
+/** A "Fine-tune…" button right below the feature's switch in the settings tab. */
+function onRenderSettingsConfig(app, html) {
+  try {
+    const root = html instanceof HTMLElement ? html : html?.[0];
+    const group = root?.querySelector(`[name="${MODULE_ID}.${KEY_ENABLED}"]`)?.closest(".form-group");
+    if (!group || group.nextElementSibling?.classList.contains("dt-sf-open-tuning")) return;
+    const row = document.createElement("div");
+    row.classList.add("form-group", "dt-sf-open-tuning");
+    const label = document.createElement("label");
+    label.textContent = game.i18n.localize("DT.StackFan.Tuning.Label");
+    const fieldsDiv = document.createElement("div");
+    fieldsDiv.classList.add("form-fields");
+    const button = document.createElement("button");
+    button.type = "button"; // no data-action: the settings window would try to dispatch it
+    const icon = document.createElement("i");
+    icon.className = "fa-solid fa-sliders";
+    const text = document.createElement("span");
+    text.textContent = game.i18n.localize("DT.StackFan.Tuning.Open");
+    button.append(icon, text);
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      openTuning();
+    });
+    fieldsDiv.append(button);
+    const hint = document.createElement("p");
+    hint.classList.add("hint");
+    hint.textContent = game.i18n.localize("DT.StackFan.Tuning.OpenHint");
+    row.append(label, fieldsDiv, hint);
+    group.insertAdjacentElement("afterend", row);
+  } catch (err) {
+    console.error(`${MODULE_ID} | Stacked Tokens Fan Out: settings button failed`, err);
+  }
+}
+
 export const internals = {
-  fanOffsets, stackIds, allStacks, topmost, stackArea, rectDistance, insideArea, proximity, approach, isEligible, clock,
+  layout, obstaclesAround, stackIds, allStacks, topmost, stackArea, rectDistance, insideArea, proximity, approach, isEligible, clock,
+  openTuning, readTuning, fillTuning, greyUnused, TUNE_KEYS,
   STACK_RATIO, GRACE_MS, SNAP,
   frame: onTick,
   get state() {
@@ -689,13 +879,13 @@ export default {
         name: "DT.Settings.StackFanTrigger.Name",
         hint: "DT.Settings.StackFanTrigger.Hint",
         scope: "world",
-        config: true,
+        config: false, // edited in the tuning window
         type: String,
         choices: {
           rest: "DT.Settings.StackFanTrigger.Rest",
           approach: "DT.Settings.StackFanTrigger.Approach"
         },
-        default: "rest",
+        default: "approach",
         onChange: onSettingChange
       }
     },
@@ -705,7 +895,7 @@ export default {
         name: "DT.Settings.StackFanDelay.Name",
         hint: "DT.Settings.StackFanDelay.Hint",
         scope: "world",
-        config: true,
+        config: false, // edited in the tuning window
         type: Number,
         range: { min: 200, max: 2000, step: 100 },
         default: 600,
@@ -718,10 +908,23 @@ export default {
         name: "DT.Settings.StackFanRange.Name",
         hint: "DT.Settings.StackFanRange.Hint",
         scope: "world",
-        config: true,
+        config: false, // edited in the tuning window
         type: Number,
         range: { min: 25, max: 300, step: 25 },
         default: 100,
+        onChange: onSettingChange
+      }
+    },
+    {
+      key: KEY_CURVE,
+      options: {
+        name: "DT.Settings.StackFanCurve.Name",
+        hint: "DT.Settings.StackFanCurve.Hint",
+        scope: "world",
+        config: false, // edited in the tuning window
+        type: Number,
+        range: { min: 1, max: 6, step: 0.5 },
+        default: 3,
         onChange: onSettingChange
       }
     },
@@ -731,10 +934,10 @@ export default {
         name: "DT.Settings.StackFanDistance.Name",
         hint: "DT.Settings.StackFanDistance.Hint",
         scope: "world",
-        config: true,
+        config: false, // edited in the tuning window
         type: Number,
-        range: { min: 10, max: 100, step: 5 },
-        default: 30,
+        range: { min: 50, max: 100, step: 5 },
+        default: 50,
         onChange: onSettingChange
       }
     },
@@ -744,7 +947,7 @@ export default {
         name: "DT.Settings.StackFanDuration.Name",
         hint: "DT.Settings.StackFanDuration.Hint",
         scope: "world",
-        config: true,
+        config: false, // edited in the tuning window
         type: Number,
         range: { min: 0, max: 1000, step: 25 },
         default: 150,
@@ -757,7 +960,7 @@ export default {
         name: "DT.Settings.StackFanCount.Name",
         hint: "DT.Settings.StackFanCount.Hint",
         scope: "world",
-        config: true,
+        config: false, // edited in the tuning window
         type: Boolean,
         default: false,
         onChange: onSettingChange
@@ -774,5 +977,6 @@ export default {
     Hooks.on("renderTokenHUD", onRenderTokenHUD);
     Hooks.on("canvasReady", onCanvasReady);
     Hooks.on("canvasTearDown", onCanvasTearDown);
+    Hooks.on("renderSettingsConfig", onRenderSettingsConfig);
   }
 };
