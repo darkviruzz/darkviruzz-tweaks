@@ -151,6 +151,9 @@ function stackArea(members, offsets) {
   return rects;
 }
 
+/** The tokens' real places only. */
+const realArea = members => stackArea(members, new Map());
+
 /** Distance from a point to a rect (0 inside). */
 function rectDistance(point, r) {
   const dx = Math.max(r.x - point.x, 0, point.x - (r.x + r.w));
@@ -332,8 +335,9 @@ function createFan(ids, anchorId, goal) {
   if (!anchor || (members.length < 2)) return null; // a stale scan: a token was deleted, hidden or moved meanwhile
   for (const other of [...fans.values()]) if (ids.some(id => other.members.has(id))) finish(other);
   const offsets = layout(members, anchorId);
-  const fan = { key: keyOf(ids), anchorId, members: offsets, rects: stackArea(members, offsets), range: rangeOf(anchor),
-    p: 0, goal, last: clock.now(), outSince: null, tool: ui.controls?.tool?.name };
+  const boxes = new Map(members.map(m => [m.id, { x: m.cx - (m.width / 2), y: m.cy - (m.height / 2), w: m.width, h: m.height }]));
+  const fan = { key: keyOf(ids), anchorId, members: offsets, rects: stackArea(members, offsets), real: realArea(members), boxes,
+    locked: false, range: rangeOf(anchor), p: 0, goal, last: clock.now(), outSince: null, tool: ui.controls?.tool?.name };
   fans.set(fan.key, fan);
   ensureTicker();
   return fan;
@@ -411,21 +415,40 @@ function rescan(now) {
     const members = ids.map(id => byId.get(id));
     const anchor = topmost(members);
     const offsets = layout(members, anchor.id);
-    return { key: keyOf(ids), ids, anchor, rects: stackArea(members, offsets), range: rangeOf(anchor) };
+    return { key: keyOf(ids), ids, anchor, rects: stackArea(members, offsets), real: realArea(members), range: rangeOf(anchor) };
   });
   if (showCount()) syncBadges();
   else clearBadges();
 }
 
-/** Approach trigger: the stack nearest to the pointer opens as far as the pointer is close; every other fan folds. */
+/** Is the point over one of the fan's tokens where it is shown right now? */
+function touchesShown(fan, point) {
+  for (const [id, box] of fan.boxes) {
+    const o = fan.members.get(id) ?? { dx: 0, dy: 0 };
+    const x = box.x + (o.dx * fan.p);
+    const y = box.y + (o.dy * fan.p);
+    if ((point.x >= x) && (point.x <= x + box.w) && (point.y >= y) && (point.y <= y + box.h)) return true;
+  }
+  return false;
+}
+
+/**
+ * Approach trigger: the stack nearest to the pointer opens as far as the pointer is close; every other fan folds.
+ * The distance is measured from the tokens' REAL places, so the range starts where the user sees the stack. Once
+ * the pointer touches one of the tokens as shown, the fan locks: from then on the distance is measured from the
+ * fully fanned area (real + fanned places), so a token fanned out away from the stack doesn't slide back from
+ * under the pointer. The lock is one-way until the fan has folded completely (then the fan is gone) — static
+ * geometry in both modes, so nothing can oscillate.
+ */
 function approachGoals() {
   const point = canvas.mousePosition;
   let best = null;
   if (point && !dragging() && canvas.tokens?.active) {
     for (const stack of scanned.stacks) {
       const fan = fans.get(stack.key);
+      if (fan && !fan.locked && touchesShown(fan, point)) fan.locked = true;
       const range = fan?.range ?? stack.range;
-      const d = areaDistance(point, fan?.rects ?? stack.rects);
+      const d = areaDistance(point, fan ? (fan.locked ? fan.rects : fan.real) : stack.real);
       if ((d < range) && (!best || (d < best.d))) best = { stack, d, range };
     }
   }
@@ -841,7 +864,7 @@ export const internals = {
   STACK_RATIO, GRACE_MS, SNAP,
   frame: onTick,
   get state() {
-    const list = [...fans.values()].map(f => ({ anchorId: f.anchorId, ids: [...f.members.keys()].sort(), p: f.p, goal: f.goal }));
+    const list = [...fans.values()].map(f => ({ anchorId: f.anchorId, ids: [...f.members.keys()].sort(), p: f.p, goal: f.goal, locked: !!f.locked }));
     const first = list[0];
     return {
       pending: !!pending,

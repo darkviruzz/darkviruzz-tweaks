@@ -1420,11 +1420,12 @@ await test("stack fan: approach trigger — opens as far as the pointer is close
   canvas.mousePosition = { x: 400, y: 400 }; sfRun(250);
   assert.deepEqual(sf.state.fans, [], "out of range: nothing");
   sfHover(a); sfAdvance(1000); assert.equal(sf.state.pending, false, "hover events don't arm a delay");
-  canvas.mousePosition = { x: 170, y: 50 }; sfRun(400); // 20 px right of b's fully fanned place, range 100 px
-  const expected = 0.5 * (1 + Math.cos(Math.PI * 0.2));
+  canvas.mousePosition = { x: 170, y: 50 }; sfRun(400); // 60 px right of b's REAL place (20 px from its fanned place), range 100 px
+  const expected = 0.5 * (1 + Math.cos(Math.PI * 0.6));
   const [fan] = sf.state.fans;
   assert.equal(fan.anchorId, "a", "the token drawn on top stays");
-  assert.ok(Math.abs(fan.p - expected) < 0.02, `partly open: ${fan.p} ≈ ${expected}`);
+  assert.ok(Math.abs(fan.p - expected) < 0.02, `partly open, measured from the real places: ${fan.p} ≈ ${expected}`);
+  assert.equal(fan.locked, false, "not touched yet");
   assert.deepEqual(at(a), [0, 0, 50, 50]);
   assert.ok(Math.abs(b.position.x - (10 + (40 * fan.p))) < 1e-4);
   canvas.mousePosition = { x: 105, y: 50 }; sfRun(400); // inside b's real place
@@ -1434,6 +1435,26 @@ await test("stack fan: approach trigger — opens as far as the pointer is close
   assert.deepEqual(sf.state.fans, [], "folded back and handed to core");
   assert.deepEqual(b.flags.at(-1), { refreshPosition: true });
   assert.equal(sf.state.ticking, true, "still watching");
+});
+await test("stack fan: approach trigger — the range starts at the real tokens; touching a token locks the fan open (no fleeing)", () => {
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 0); // b fans out to x 50…150
+  canvas.mousePosition = { x: 190, y: 50 }; sfRun(400); // 80 px from b's real place, only 40 px from its fanned place
+  let [fan] = sf.state.fans;
+  assert.ok(Math.abs(fan.p - (0.5 * (1 + Math.cos(Math.PI * 0.8)))) < 0.02, `barely open: ${fan.p}`);
+  assert.equal(fan.locked, false);
+  canvas.mousePosition = { x: 105, y: 50 }; sfRun(400); // onto the stack
+  [fan] = sf.state.fans;
+  assert.equal(fan.locked, true, "touching a shown token locks"); assert.equal(fan.p, 1);
+  canvas.mousePosition = { x: 145, y: 50 }; sfRun(400); // onto b where it is fanned out, 35 px outside the real places
+  [fan] = sf.state.fans;
+  assert.equal(fan.p, 1, "b stays fully out under the mouse instead of sliding back");
+  assert.deepEqual(atR(b), [50, 0, 100, 50]);
+  canvas.mousePosition = { x: 600, y: 600 }; sfRun(500);
+  assert.deepEqual(sf.state.fans, [], "folds once the mouse leaves");
+  canvas.mousePosition = { x: 190, y: 50 }; sfRun(400);
+  assert.equal(sf.state.fans[0].locked, false, "a new approach starts unlocked again");
+  sfReset();
 });
 await test("stack fan: approach trigger — only the nearest stack opens; switching folds the other", () => {
   sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
@@ -1492,7 +1513,7 @@ await test("stack fan: approach curve — 1 = cosine over the range, higher = st
   assert.equal(sf.proximity(50, 100, 0.2), sf.proximity(50, 100, 1), "never earlier than linear-cosine");
   sfReset(); settings.stackFanTrigger = "approach"; settings.stackFanCurve = 3; sfChange("stackFanTrigger");
   sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0);
-  canvas.mousePosition = { x: 200, y: 50 }; sfRun(400); // 50 px right of b's fanned place, range 100
+  canvas.mousePosition = { x: 160, y: 50 }; sfRun(400); // 50 px right of b's real place, range 100
   assert.ok(Math.abs(sf.state.fans[0].p - 0.125) < 0.02, `late: ${sf.state.fans[0].p}`);
   sfReset(); delete settings.stackFanCurve;
 });

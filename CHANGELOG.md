@@ -13,6 +13,13 @@ and GMs, not for developers.
   token now counts as stacked whenever it is mostly hidden under a bigger one, and fans out from under
   it, each towards its own side.
 
+### Changed
+- **Stacked Tokens Fan Out: the approach range starts at the tokens you see.** It used to be measured
+  from where the tokens would be once fanned out, so on that side the stack started opening too early.
+  Now it is measured from the tokens' real places. As soon as the mouse touches one of the stack's
+  tokens, the stack opens completely and stays open while the mouse is over the stack or its fanned-out
+  tokens, so a token never slides back from under the mouse.
+
 ## [1.14.0] — 2026-12-04
 
 ### Changed
