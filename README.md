@@ -391,16 +391,21 @@ spreads out a little **on your own screen only**, so every token of it can be cl
 GM and for players alike — and folds back with the same smooth movement afterwards.
 
 **How it works:** a *stack* is a token plus every token whose centre is closer to it than half
-the smaller token's width/height (and so on: A over B over C is one stack). Only tokens you can
+the smaller token's width/height (and so on: A over B over C is one stack). A smaller token lying
+under a bigger one counts whenever it is mostly hidden by it — e.g. Medium creatures in the squares
+of a Large creature that stands on top of them. Only tokens you can
 see and select or target count — hidden tokens you can't see, secret tokens and tokens on
 another layer or with a non-selecting tool are left out.
 
 **When it fans out** (setting *Fan out when*):
 
 - **the mouse approaches** (default) — the closer the mouse comes, the further the stack opens,
-  fully once the mouse is over it (its real place or its fanned-out place); no delay, a bit like
-  the magnification of the macOS Dock. The **approach range** sets where it starts (default: one
-  token width away), the **approach curve** how: 1 = evenly over the whole range, higher = the
+  fully once the mouse is over it; no delay, a bit like the magnification of the macOS Dock. The
+  **approach range** sets where it starts, measured from the tokens where they really are
+  (default: one token width away). As soon as the mouse touches one of the stack's tokens (where it
+  is shown), the stack opens completely and stays open while the mouse is over the stack or any of
+  its fanned-out tokens — so a token never slides back from under the mouse; moving away folds it
+  again. The **approach curve** sets how it opens: 1 = evenly over the whole range, higher = the
   stack stays closed longer and opens late and quickly close to it (default 3). The token drawn
   on top stays where it is. Only the stack nearest to the mouse opens; the others fold back.
 - **the mouse rests on the stack**: after the **delay** the stack opens around the token under

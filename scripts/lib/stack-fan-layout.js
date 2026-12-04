@@ -198,6 +198,18 @@ function planDirections(k, occupied) {
 }
 
 /**
+ * Required centre distance of two tokens given as raw descriptors ({id, width, height, sort?, elevation?}):
+ * the same rule the layout keeps. With share = the stack ratio it decides what counts as a stack, so a
+ * smaller token mostly hidden under a bigger one (Medium creatures in the squares of a Large one) is part of
+ * the stack, and after fanning (share ≥ that ratio) no two members count as stacked any more.
+ */
+export function spacing(a, b, share) {
+  const prep = t => ({ id: String(t.id), sort: num(t.sort), elevation: num(t.elevation),
+    s: Math.max(0, Math.min(num(t.width), num(t.height))) });
+  return need(prep(a), prep(b), Math.max(0, num(share)));
+}
+
+/**
  * @param {object} input
  * @param {{id: string, cx: number, cy: number, width: number, height: number, sort?: number, elevation?: number}[]} input.members
  * @param {string} input.anchorId

@@ -933,7 +933,8 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   while the pointer is in the area, 0 after a 250 ms grace (re-arms the delay for a token hovered
   meanwhile); hover events only arm the delay and are ignored while a fan is open or for fan members.
   Approach trigger: only the stack nearest to the pointer gets goal = cosine falloff of the distance to
-  its area over *range* % of the anchor's shorter side; every other fan folds. Hard ends (drag, member
+  its area over *range* % of the anchor's shorter side (since 1.14.1: the REAL area until the pointer touches a
+  shown token, then the full area — see "Approach distance with a lock" below); every other fan folds. Hard ends (drag, member
   update/delete/animation, HUD, tool/layer, settings) still snap at once. Stacks for the approach trigger
   and the badges are re-detected by a ticker that runs while watched (≤ 200 ms, ≥ 50 ms after
   `create/update/deleteToken` or `sightRefresh`).
@@ -967,6 +968,24 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   hint, classes}, {name, value})` → `<range-picker>`; `StringField({choices, required: true})` → `<select>` without
   blank; `BooleanField` → checkbox — 14.370 `common/data/fields.mjs` `_toInput`, `client/applications/forms/
   fields.mjs` `createFormGroup`); `AbstractFormInputElement#disabled` setter greys a range-picker.
+- **Approach distance with a lock (1.14.1, user's question 2026-12-04):** 1.13/1.14.0 measured the approach
+  distance from the stack's AREA (real + fully fanned rects), so on the fan side the range started too early (from
+  empty space). Measuring only from the real rects would make fanned tokens flee: a token fanned 40 px outward has
+  the pointer ~40 px outside the real area → p ≈ 0.28 at curve 3 → it slides back from under the pointer. Now each
+  fan starts unlocked (distance from `fan.real` / `stack.real`) and locks one-way once the pointer is inside a
+  member's SHOWN rect (`touchesShown`: real box + full offset × p); locked → distance from `fan.rects` (real +
+  fanned). Both modes are static geometry, the lock only clears when the fan has folded completely (fan removed),
+  so nothing oscillates. Approaching from the fan side the shown token moves toward the pointer and locks when it
+  reaches it (goal jumps to 1, smoothed by the animation).
+- **Stack rule = the layout's spacing rule (1.14.1, found on the table 2026-12-04):** 1.14.0 still detected
+  stacks with "centre distance < 0.5 × the smaller size", so Medium tokens in the squares of a Large creature
+  drawn above them (centre distance 0.71 Medium sizes) formed no stack at all — the user's screenshot showed a
+  Large token covering three Medium ones with no fan. Now `stackIds` uses `spacing(a, b, STACK_RATIO)` from
+  `lib/stack-fan-layout.js`: 0.5 × smaller size + half the size difference when the bigger token is drawn above
+  (elevation, sort, then id as tie-break). A small token drawn ABOVE a big one still needs the plain 0.5 rule
+  (both are visible). Because the layout keeps the same rule with share ≥ 0.5, no two members of a fanned stack
+  count as stacked any more. Not handled: four Medium tokens drawn above a Large one and covering all of its
+  squares (the Large one is below → no size term).
 - **Untested at the table:** how it feels (delay, ease, grace), whether hover flickers when a member's
   hit area moves under a resting pointer, interaction with the Token HUD / targeting (T key) and with
   Live Token Drag on receivers (both features write `token.position`; a stack member that someone else is

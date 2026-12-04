@@ -4,6 +4,22 @@ All notable changes to **Darkviruzz Tweaks & QoL**. The release workflow publish
 section of the released version as the GitHub release notes, so write entries for players
 and GMs, not for developers.
 
+## [1.14.1] — 2026-12-04
+
+### Fixed
+- **Stacked Tokens Fan Out: Medium tokens under a Large creature.** Tokens lying in the squares of a
+  bigger creature that stands on top of them weren't recognised as a stack (their centres are too far
+  from the big one's centre), so nothing fanned out even though they were completely hidden. A smaller
+  token now counts as stacked whenever it is mostly hidden under a bigger one, and fans out from under
+  it, each towards its own side.
+
+### Changed
+- **Stacked Tokens Fan Out: the approach range starts at the tokens you see.** It used to be measured
+  from where the tokens would be once fanned out, so on that side the stack started opening too early.
+  Now it is measured from the tokens' real places. As soon as the mouse touches one of the stack's
+  tokens, the stack opens completely and stays open while the mouse is over the stack or its fanned-out
+  tokens, so a token never slides back from under the mouse.
+
 ## [1.14.0] — 2026-12-04
 
 ### Changed

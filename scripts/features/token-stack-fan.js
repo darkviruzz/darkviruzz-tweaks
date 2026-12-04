@@ -34,8 +34,9 @@
  * offsets are re-applied in the `refreshToken` hook that core calls right after its render flags.
  *
  * A stack = every token that this user can see and interact with and whose centre is closer than
- * STACK_RATIO × the smaller token's shorter side to a stack member (transitive; document positions
- * only). A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
+ * STACK_RATIO × the smaller token's shorter side to a stack member — plus half the size difference when the
+ * bigger of the two is drawn above, so Medium tokens hidden in the squares of a Large one count (the layout's
+ * own spacing rule, `spacing()` in lib/stack-fan-layout.js) — transitive; document positions only. A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
  * is deleted, the Token HUD opens for a member, the tool or layer changes, the scene changes or a
  * setting changes.
  *
@@ -44,7 +45,7 @@
  */
 
 import { MODULE_ID } from "../constants.js";
-import { fanLayout } from "../lib/stack-fan-layout.js";
+import { fanLayout, spacing } from "../lib/stack-fan-layout.js";
 
 const KEY_ENABLED  = "stackFanEnabled";
 const KEY_TRIGGER  = "stackFanTrigger";
@@ -93,8 +94,9 @@ const clock = {
 /* -------------------------------------------- */
 
 /**
- * The stack around a token: every candidate connected to it by "centres closer than STACK_RATIO ×
- * the smaller token's shorter side" (transitive).
+ * The stack around a token: every candidate connected to it by "centres closer than the layout's spacing
+ * rule at STACK_RATIO" (STACK_RATIO × the smaller token's shorter side, + half the size difference when the
+ * bigger one is drawn above — a smaller token mostly hidden under it), transitive.
  * @param {{id: string, cx: number, cy: number, width: number, height: number}[]} candidates
  * @param {string} startId
  * @returns {string[]} ids in candidate order (including startId), empty if startId isn't a candidate
@@ -102,10 +104,7 @@ const clock = {
 function stackIds(candidates, startId) {
   const start = candidates.find(c => c.id === startId);
   if (!start) return [];
-  const close = (a, b) => {
-    const limit = STACK_RATIO * Math.min(a.width, a.height, b.width, b.height);
-    return Math.hypot(a.cx - b.cx, a.cy - b.cy) < limit;
-  };
+  const close = (a, b) => Math.hypot(a.cx - b.cx, a.cy - b.cy) < spacing(a, b, STACK_RATIO);
   const found = new Set([start.id]);
   const queue = [start];
   while (queue.length) {
@@ -151,6 +150,9 @@ function stackArea(members, offsets) {
   }
   return rects;
 }
+
+/** The tokens' real places only. */
+const realArea = members => stackArea(members, new Map());
 
 /** Distance from a point to a rect (0 inside). */
 function rectDistance(point, r) {
@@ -333,8 +335,9 @@ function createFan(ids, anchorId, goal) {
   if (!anchor || (members.length < 2)) return null; // a stale scan: a token was deleted, hidden or moved meanwhile
   for (const other of [...fans.values()]) if (ids.some(id => other.members.has(id))) finish(other);
   const offsets = layout(members, anchorId);
-  const fan = { key: keyOf(ids), anchorId, members: offsets, rects: stackArea(members, offsets), range: rangeOf(anchor),
-    p: 0, goal, last: clock.now(), outSince: null, tool: ui.controls?.tool?.name };
+  const boxes = new Map(members.map(m => [m.id, { x: m.cx - (m.width / 2), y: m.cy - (m.height / 2), w: m.width, h: m.height }]));
+  const fan = { key: keyOf(ids), anchorId, members: offsets, rects: stackArea(members, offsets), real: realArea(members), boxes,
+    locked: false, range: rangeOf(anchor), p: 0, goal, last: clock.now(), outSince: null, tool: ui.controls?.tool?.name };
   fans.set(fan.key, fan);
   ensureTicker();
   return fan;
@@ -412,21 +415,40 @@ function rescan(now) {
     const members = ids.map(id => byId.get(id));
     const anchor = topmost(members);
     const offsets = layout(members, anchor.id);
-    return { key: keyOf(ids), ids, anchor, rects: stackArea(members, offsets), range: rangeOf(anchor) };
+    return { key: keyOf(ids), ids, anchor, rects: stackArea(members, offsets), real: realArea(members), range: rangeOf(anchor) };
   });
   if (showCount()) syncBadges();
   else clearBadges();
 }
 
-/** Approach trigger: the stack nearest to the pointer opens as far as the pointer is close; every other fan folds. */
+/** Is the point over one of the fan's tokens where it is shown right now? */
+function touchesShown(fan, point) {
+  for (const [id, box] of fan.boxes) {
+    const o = fan.members.get(id) ?? { dx: 0, dy: 0 };
+    const x = box.x + (o.dx * fan.p);
+    const y = box.y + (o.dy * fan.p);
+    if ((point.x >= x) && (point.x <= x + box.w) && (point.y >= y) && (point.y <= y + box.h)) return true;
+  }
+  return false;
+}
+
+/**
+ * Approach trigger: the stack nearest to the pointer opens as far as the pointer is close; every other fan folds.
+ * The distance is measured from the tokens' REAL places, so the range starts where the user sees the stack. Once
+ * the pointer touches one of the tokens as shown, the fan locks: from then on the distance is measured from the
+ * fully fanned area (real + fanned places), so a token fanned out away from the stack doesn't slide back from
+ * under the pointer. The lock is one-way until the fan has folded completely (then the fan is gone) — static
+ * geometry in both modes, so nothing can oscillate.
+ */
 function approachGoals() {
   const point = canvas.mousePosition;
   let best = null;
   if (point && !dragging() && canvas.tokens?.active) {
     for (const stack of scanned.stacks) {
       const fan = fans.get(stack.key);
+      if (fan && !fan.locked && touchesShown(fan, point)) fan.locked = true;
       const range = fan?.range ?? stack.range;
-      const d = areaDistance(point, fan?.rects ?? stack.rects);
+      const d = areaDistance(point, fan ? (fan.locked ? fan.rects : fan.real) : stack.real);
       if ((d < range) && (!best || (d < best.d))) best = { stack, d, range };
     }
   }
@@ -842,7 +864,7 @@ export const internals = {
   STACK_RATIO, GRACE_MS, SNAP,
   frame: onTick,
   get state() {
-    const list = [...fans.values()].map(f => ({ anchorId: f.anchorId, ids: [...f.members.keys()].sort(), p: f.p, goal: f.goal }));
+    const list = [...fans.values()].map(f => ({ anchorId: f.anchorId, ids: [...f.members.keys()].sort(), p: f.p, goal: f.goal, locked: !!f.locked }));
     const first = list[0];
     return {
       pending: !!pending,
