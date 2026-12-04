@@ -967,6 +967,15 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   hint, classes}, {name, value})` → `<range-picker>`; `StringField({choices, required: true})` → `<select>` without
   blank; `BooleanField` → checkbox — 14.370 `common/data/fields.mjs` `_toInput`, `client/applications/forms/
   fields.mjs` `createFormGroup`); `AbstractFormInputElement#disabled` setter greys a range-picker.
+- **Stack rule = the layout's spacing rule (1.14.1, found on the table 2026-12-04):** 1.14.0 still detected
+  stacks with "centre distance < 0.5 × the smaller size", so Medium tokens in the squares of a Large creature
+  drawn above them (centre distance 0.71 Medium sizes) formed no stack at all — the user's screenshot showed a
+  Large token covering three Medium ones with no fan. Now `stackIds` uses `spacing(a, b, STACK_RATIO)` from
+  `lib/stack-fan-layout.js`: 0.5 × smaller size + half the size difference when the bigger token is drawn above
+  (elevation, sort, then id as tie-break). A small token drawn ABOVE a big one still needs the plain 0.5 rule
+  (both are visible). Because the layout keeps the same rule with share ≥ 0.5, no two members of a fanned stack
+  count as stacked any more. Not handled: four Medium tokens drawn above a Large one and covering all of its
+  squares (the Large one is below → no size term).
 - **Untested at the table:** how it feels (delay, ease, grace), whether hover flickers when a member's
   hit area moves under a resting pointer, interaction with the Token HUD / targeting (T key) and with
   Live Token Drag on receivers (both features write `token.position`; a stack member that someone else is

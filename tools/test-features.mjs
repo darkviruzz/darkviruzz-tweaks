@@ -1247,7 +1247,16 @@ await test("stack fan: stackIds — centre distance relative to size, transitive
   const list = [c("a", 50, 50), c("b", 90, 50), c("c", 130, 50), c("d", 250, 50), c("e", 50, 99)];
   assert.deepEqual(sf.stackIds(list, "a"), ["a", "b", "c", "e"]);
   assert.deepEqual(sf.stackIds(list, "d"), ["d"]);
-  assert.deepEqual(sf.stackIds([c("a", 0, 0), c("tiny", 20, 0, 20)], "a"), ["a"], "uses the smaller token's size");
+  const cs = (id, cx, cy, size, sort) => ({ ...c(id, cx, cy, size), sort });
+  assert.deepEqual(sf.stackIds([cs("a", 0, 0, 100, 0), cs("tiny", 20, 0, 20, 5)], "a"), ["a"],
+    "a small token drawn ABOVE a big one: the smaller size counts (both visible)");
+  assert.deepEqual(sf.stackIds([cs("a", 0, 0, 100, 5), cs("tiny", 20, 0, 20, 0)], "a"), ["a", "tiny"],
+    "a small token hidden UNDER a big one is part of the stack");
+  // user screenshot 2026-12-04: Medium tokens in three squares of a Large creature drawn on top
+  const large = [cs("L", 100, 100, 200, 9), cs("m1", 50, 50, 100, 1), cs("m2", 150, 50, 100, 2), cs("m3", 50, 150, 100, 3)];
+  assert.deepEqual(sf.stackIds(large, "L"), ["L", "m1", "m2", "m3"], "all hidden under the Large one → one stack");
+  assert.deepEqual(sf.stackIds([cs("L", 100, 100, 200, 9), cs("next", 250, 100, 100, 1)], "L"), ["L"],
+    "a Medium token standing next to the Large one is not");
   assert.deepEqual(sf.stackIds(list, "missing"), []);
 });
 await test("stack fan: setting off → hovering a stack does nothing", () => {
@@ -1331,6 +1340,22 @@ await test("stack fan: moving between members keeps the delay; leaving cancels i
   const c = sfToken("c", 0, 0); sfToken("d", 5, 5);
   sfHover(c); sfAdvance(300); sfUnhover(c); await tick(1); sfAdvance(1000);
   assert.deepEqual(sfIdle(), { pending: false, fan: null });
+});
+await test("stack fan: a Large creature on top of Medium tokens fans them out from under it (user screenshot)", () => {
+  sfReset();
+  const L = sfToken("L", 0, 0, { size: 2, sort: 9 });
+  const m1 = sfToken("m1", 0, 0, { sort: 1 }); const m2 = sfToken("m2", 100, 0, { sort: 2 }); const m3 = sfToken("m3", 0, 100, { sort: 3 });
+  canvas.mousePosition = { x: 100, y: 100 };
+  sfHover(L); sfAdvance(600); sfRun(300);
+  assert.deepEqual(sf.state.fan, { hoveredId: "L", ids: ["L", "m1", "m2", "m3"] });
+  assert.deepEqual(at(L), [0, 0, 100, 100], "the Large creature stays");
+  for (const [m, dir] of [[m1, [-1, -1]], [m2, [1, -1]], [m3, [-1, 1]]]) {
+    const [cx, cy] = [m.mesh.position.x, m.mesh.position.y];
+    const d = Math.hypot(cx - 100, cy - 100);
+    assert.ok(d >= 100 - 1e-3, `${m.document.id} comes out from under it (${d.toFixed(1)} px from its centre)`);
+    assert.ok(Math.sign(cx - 100) === dir[0] && Math.sign(cy - 100) === dir[1], `${m.document.id} keeps its corner`);
+  }
+  sfReset();
 });
 await test("stack fan: single tokens, hidden-from-me and secret tokens don't form a stack", () => {
   sfReset();

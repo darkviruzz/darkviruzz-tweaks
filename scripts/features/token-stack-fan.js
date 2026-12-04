@@ -34,8 +34,9 @@
  * offsets are re-applied in the `refreshToken` hook that core calls right after its render flags.
  *
  * A stack = every token that this user can see and interact with and whose centre is closer than
- * STACK_RATIO × the smaller token's shorter side to a stack member (transitive; document positions
- * only). A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
+ * STACK_RATIO × the smaller token's shorter side to a stack member — plus half the size difference when the
+ * bigger of the two is drawn above, so Medium tokens hidden in the squares of a Large one count (the layout's
+ * own spacing rule, `spacing()` in lib/stack-fan-layout.js) — transitive; document positions only. A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
  * is deleted, the Token HUD opens for a member, the tool or layer changes, the scene changes or a
  * setting changes.
  *
@@ -44,7 +45,7 @@
  */
 
 import { MODULE_ID } from "../constants.js";
-import { fanLayout } from "../lib/stack-fan-layout.js";
+import { fanLayout, spacing } from "../lib/stack-fan-layout.js";
 
 const KEY_ENABLED  = "stackFanEnabled";
 const KEY_TRIGGER  = "stackFanTrigger";
@@ -93,8 +94,9 @@ const clock = {
 /* -------------------------------------------- */
 
 /**
- * The stack around a token: every candidate connected to it by "centres closer than STACK_RATIO ×
- * the smaller token's shorter side" (transitive).
+ * The stack around a token: every candidate connected to it by "centres closer than the layout's spacing
+ * rule at STACK_RATIO" (STACK_RATIO × the smaller token's shorter side, + half the size difference when the
+ * bigger one is drawn above — a smaller token mostly hidden under it), transitive.
  * @param {{id: string, cx: number, cy: number, width: number, height: number}[]} candidates
  * @param {string} startId
  * @returns {string[]} ids in candidate order (including startId), empty if startId isn't a candidate
@@ -102,10 +104,7 @@ const clock = {
 function stackIds(candidates, startId) {
   const start = candidates.find(c => c.id === startId);
   if (!start) return [];
-  const close = (a, b) => {
-    const limit = STACK_RATIO * Math.min(a.width, a.height, b.width, b.height);
-    return Math.hypot(a.cx - b.cx, a.cy - b.cy) < limit;
-  };
+  const close = (a, b) => Math.hypot(a.cx - b.cx, a.cy - b.cy) < spacing(a, b, STACK_RATIO);
   const found = new Set([start.id]);
   const queue = [start];
   while (queue.length) {

@@ -391,7 +391,9 @@ spreads out a little **on your own screen only**, so every token of it can be cl
 GM and for players alike — and folds back with the same smooth movement afterwards.
 
 **How it works:** a *stack* is a token plus every token whose centre is closer to it than half
-the smaller token's width/height (and so on: A over B over C is one stack). Only tokens you can
+the smaller token's width/height (and so on: A over B over C is one stack). A smaller token lying
+under a bigger one counts whenever it is mostly hidden by it — e.g. Medium creatures in the squares
+of a Large creature that stands on top of them. Only tokens you can
 see and select or target count — hidden tokens you can't see, secret tokens and tokens on
 another layer or with a non-selecting tool are left out.
 
