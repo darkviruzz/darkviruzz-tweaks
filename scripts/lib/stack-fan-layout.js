@@ -66,16 +66,25 @@ const cmpStr = (a, b) => (a < b ? -1 : (a > b ? 1 : 0));
 const byOrder = (a, b) => (b.elevation - a.elevation) || (b.sort - a.sort) || cmpStr(a.id, b.id);
 
 /**
- * Required centre distance of two stack members: share × the smaller shorter side — plus, when the bigger
- * token is drawn above the smaller one, half the size difference, so the smaller one sticks out from under
- * it by that share instead of staying hidden inside it (a Medium token under a Large anchor).
+ * The region (around one member's centre) the other member's centre must stay out of:
+ *  - normally a disc of radius share × the smaller shorter side ({r});
+ *  - when the bigger token is drawn ABOVE the smaller one, an axis-aligned box ({r, hx, hy}): the smaller token
+ *    must stick out of the bigger one's RECTANGLE by share × its size in x or y. A disc would leave it hidden in
+ *    the corners of a square Large/Huge token, whose hit area is that rectangle (found on the table 2026-12-04
+ *    with a 3×3 creature). The box contains the disc (hx, hy ≥ r).
  */
 function need(a, b, k) {
-  const base = k * Math.min(a.s, b.s);
-  if (a.s === b.s) return base;
-  const [big, small] = a.s > b.s ? [a, b] : [b, a];
-  return byOrder(big, small) < 0 ? base + ((big.s - small.s) / 2) : base;
+  const r = k * Math.min(a.s, b.s);
+  const [big, small] = a.w * a.h >= b.w * b.h ? [a, b] : [b, a];
+  if (!((big.w > small.w) || (big.h > small.h)) || (byOrder(big, small) >= 0)) return { r };
+  return { r, hx: Math.max(r, ((big.w - small.w) / 2) + (k * small.s)), hy: Math.max(r, ((big.h - small.h) / 2) + (k * small.s)) };
 }
+/** Is the offset (ex, ey) between two centres inside the forbidden region n (minus a tolerance)? */
+const insideNeed = (n, ex, ey, tol = 0) => (n.hx
+  ? ((Math.abs(ex) < n.hx - tol) && (Math.abs(ey) < n.hy - tol))
+  : (((n.r - tol) > 0) && ((ex * ex) + (ey * ey) < (n.r - tol) ** 2)));
+/** How far the forbidden region reaches from the centre (for plans and reach estimates). */
+const extent = n => (n.hx ? Math.max(n.hx, n.hy) : n.r);
 const byDistance = (a, b) => (a.dist - b.dist) || byOrder(a, b);
 
 /**
@@ -121,12 +130,19 @@ function overlapSum(m, px, py, obs) {
 /** Does a centre at (px, py) keep the spacing needs[j] to every placed[j]? */
 function feasibleAt(px, py, placed, needs) {
   for (let j = 0; j < placed.length; j++) {
-    const lim = needs[j] - TOL;
-    if (lim <= 0) continue;
-    const ex = px - placed[j].x, ey = py - placed[j].y;
-    if (ex * ex + ey * ey < lim * lim) return false;
+    if (insideNeed(needs[j], px - placed[j].x, py - placed[j].y, TOL)) return false;
   }
   return true;
+}
+
+/** Far end of the part of the ray r·u (r ≥ 0) inside the box |x − qx| < hx, |y − qy| < hy. */
+function boxExit(ux, uy, q, hx, hy) {
+  let hi = Infinity;
+  for (const [u, c, h] of [[ux, q.x, hx], [uy, q.y, hy]]) {
+    if (Math.abs(u) < 1e-12) continue; // parallel: the slab holds for every r (we are inside it)
+    hi = Math.min(hi, Math.max((c - h) / u, (c + h) / u));
+  }
+  return hi;
 }
 
 /**
@@ -140,13 +156,15 @@ function minRadius(ux, uy, rLow, placed, needs) {
     let moved = false;
     for (let j = 0; j < placed.length; j++) {
       const n = needs[j];
-      if (n <= TOL) continue;
       const q = placed[j];
-      const ex = r * ux - q.x, ey = r * uy - q.y;
-      const lim = n - TOL;
-      if (ex * ex + ey * ey >= lim * lim) continue;
-      const b = ux * q.x + uy * q.y;
-      const far = b + Math.sqrt(Math.max(0, b * b - (q.x * q.x + q.y * q.y) + n * n));
+      if (!insideNeed(n, r * ux - q.x, r * uy - q.y, TOL)) continue;
+      let far;
+      if (n.hx) far = boxExit(ux, uy, q, n.hx, n.hy);
+      else {
+        const b = ux * q.x + uy * q.y;
+        far = b + Math.sqrt(Math.max(0, b * b - (q.x * q.x + q.y * q.y) + n.r * n.r));
+      }
+      if (!Number.isFinite(far)) continue;
       r = Math.max(r, far) + R_MARGIN;
       moved = true;
     }
@@ -163,10 +181,10 @@ function minRadius(ux, uy, rLow, placed, needs) {
  * @returns {{angle: number, spacing: number|null}[]} sorted clockwise from up-right; spacing = angle
  *          to the neighbouring free member of the same gap (null if alone)
  */
-function planDirections(k, occupied) {
+function planDirections(k, occupied, start = START_ANGLE) {
   if (k <= 0) return [];
   if (!occupied.length) {
-    return Array.from({ length: k }, (_, i) => ({ angle: START_ANGLE + (TWO_PI * i) / k, spacing: k > 1 ? TWO_PI / k : null }));
+    return Array.from({ length: k }, (_, i) => ({ angle: start + (TWO_PI * i) / k, spacing: k > 1 ? TWO_PI / k : null }));
   }
   const angles = occupied.map(wrap).sort((a, b) => a - b);
   const gaps = angles.map((start, i) => ({
@@ -181,7 +199,7 @@ function planDirections(k, occupied) {
       const q = g.size / (g.count + 1);
       let spread = 4; // > π: nothing used yet
       for (const h of gaps) if (h.count) spread = Math.min(spread, angleDiff(g.mid, h.mid));
-      const cw = wrap(g.mid - START_ANGLE);
+      const cw = wrap(g.mid - start);
       const better = (q > bestQ + 1e-9)
         || ((q > bestQ - 1e-9) && ((spread > bestSpread + 1e-9) || ((spread > bestSpread - 1e-9) && cw < bestCw)));
       if (better) { best = g; bestQ = q; bestSpread = spread; bestCw = cw; }
@@ -194,19 +212,27 @@ function planDirections(k, occupied) {
       targets.push({ angle: g.start + (g.size * j) / (g.count + 1), spacing: g.count > 1 ? g.size / (g.count + 1) : null });
     }
   }
-  return targets.sort((a, b) => wrap(a.angle - START_ANGLE) - wrap(b.angle - START_ANGLE));
+  return targets.sort((a, b) => wrap(a.angle - start) - wrap(b.angle - start));
+}
+
+/** How many members of spacing d fit on a ring of radius R (chord ≥ d), at least 1. */
+function ringCapacity(R, d) {
+  if (!(d > 0) || (R <= d / 2)) return 1;
+  return Math.max(1, Math.floor((Math.PI / Math.asin(d / (2 * R))) + 1e-9));
 }
 
 /**
- * Required centre distance of two tokens given as raw descriptors ({id, width, height, sort?, elevation?}):
- * the same rule the layout keeps. With share = the stack ratio it decides what counts as a stack, so a
- * smaller token mostly hidden under a bigger one (Medium creatures in the squares of a Large one) is part of
- * the stack, and after fanning (share ≥ that ratio) no two members count as stacked any more.
+ * Do two tokens given as raw descriptors ({id, cx, cy, width, height, sort?, elevation?}) keep the spacing the
+ * layout keeps? With share = the stack ratio this decides what counts as a stack: a smaller token mostly hidden
+ * under a bigger one (Medium creatures in the squares of a Large or Huge one) is part of it, and after fanning
+ * (share ≥ that ratio) no two members count as stacked any more.
  */
-export function spacing(a, b, share) {
-  const prep = t => ({ id: String(t.id), sort: num(t.sort), elevation: num(t.elevation),
-    s: Math.max(0, Math.min(num(t.width), num(t.height))) });
-  return need(prep(a), prep(b), Math.max(0, num(share)));
+export function separated(a, b, share) {
+  const prep = t => {
+    const w = Math.max(0, num(t.width)), h = Math.max(0, num(t.height));
+    return { id: String(t.id), sort: num(t.sort), elevation: num(t.elevation), w, h, s: Math.min(w, h) };
+  };
+  return !insideNeed(need(prep(a), prep(b), Math.max(0, num(share))), num(a.cx) - num(b.cx), num(a.cy) - num(b.cy));
 }
 
 /**
@@ -294,9 +320,23 @@ export function fanLayout({ members = [], anchorId, obstacles = [], share } = {}
     if (Math.hypot(q.x, q.y) > TOL) occupied.push(Math.atan2(q.y, q.x));
   }
   let reach = 0;
-  for (const f of free) reach = Math.max(reach, need(f, anchor, k) + f.hd);
+  for (const f of free) reach = Math.max(reach, extent(need(f, anchor, k)) + f.hd);
   for (const o of obs) if (o.dist > TOL && o.dist < reach + o.hd) occupied.push(Math.atan2(o.y, o.x));
-  const targets = planDirections(free.length, occupied);
+  // Concentric rings around the anchor instead of one ever-growing ring (40 stacked tokens made a ring of
+  // radius ~3 token sizes that the pointer couldn't reach — table 2026-12-04): ring 1 at the distance the anchor
+  // needs, then one spacing further per ring, each holding as many as fit; top-drawn members innermost (free is
+  // sorted that way). Inside a ring the directions go into the gaps between placed members and obstacles.
+  let spacing0 = 0, ring1 = 0;
+  for (const f of free) { spacing0 = Math.max(spacing0, k * f.s); ring1 = Math.max(ring1, extent(need(f, anchor, k))); }
+  const ringRadius = j => ring1 + ((j - 1) * spacing0);
+  const targets = [];
+  for (let j = 1, left = free.length; left > 0; j++) {
+    const cap = ringCapacity(ringRadius(j), spacing0);
+    const n = Math.min(cap, left);
+    const stagger = j > 1 ? Math.PI / cap : 0; // rings rotated half a step against each other
+    for (const t of planDirections(n, occupied, START_ANGLE + stagger)) targets.push({ ...t, ring: j });
+    left -= n;
+  }
 
   // Assignment: members with a (tiny) direction take the nearest target, the others the rest in order.
   const remaining = targets.slice();
@@ -312,13 +352,9 @@ export function fanLayout({ members = [], anchorId, obstacles = [], share } = {}
   }
   for (const f of withoutDir) assigned.push([f, remaining.shift()]);
 
-  // Ring radius: free members sharing a gap start far enough out to keep their spacing, capped at the
-  // radius of an even ring of all free members.
-  const ringCap = 1 / (2 * Math.sin(Math.PI / Math.max(free.length, 6)));
   for (const [m, target] of assigned) {
     const needs = needsOf(m);
-    const ring = target.spacing ? Math.min(1 / (2 * Math.sin(Math.min(target.spacing, Math.PI) / 2)), ringCap) : 0;
-    const rLow = ring * k * m.s;
+    const rLow = ringRadius(target.ring);
     let best = null;
     if (feasibleAt(m.dx, m.dy, placed, needs)) {
       best = { ox: 0, oy: 0, cost: m.dist > TOL ? W_ANGLE_FREE * angleDiff(Math.atan2(m.dy, m.dx), target.angle) : 0 };

@@ -392,8 +392,8 @@ GM and for players alike — and folds back with the same smooth movement afterw
 
 **How it works:** a *stack* is a token plus every token whose centre is closer to it than half
 the smaller token's width/height (and so on: A over B over C is one stack). A smaller token lying
-under a bigger one counts whenever it is mostly hidden by it — e.g. Medium creatures in the squares
-of a Large creature that stands on top of them. Only tokens you can
+under a bigger one counts whenever it doesn't stick out of the bigger one's square far enough — e.g.
+Medium creatures in the squares of a Large or Huge creature that stands on top of them. Only tokens you can
 see and select or target count — hidden tokens you can't see, secret tokens and tokens on
 another layer or with a non-selecting tool are left out.
 
@@ -403,9 +403,9 @@ another layer or with a non-selecting tool are left out.
   fully once the mouse is over it; no delay, a bit like the magnification of the macOS Dock. The
   **approach range** sets where it starts, measured from the tokens where they really are
   (default: one token width away). As soon as the mouse touches one of the stack's tokens (where it
-  is shown), the stack opens completely and stays open while the mouse is over the stack or any of
-  its fanned-out tokens — so a token never slides back from under the mouse; moving away folds it
-  again. The **approach curve** sets how it opens: 1 = evenly over the whole range, higher = the
+  is shown), the stack opens completely and stays open while the mouse is anywhere within the
+  fanned-out stack's outline (also between its tokens) — so a token never slides back from under the
+  mouse; moving away folds it again. The **approach curve** sets how it opens: 1 = evenly over the whole range, higher = the
   stack stays closed longer and opens late and quickly close to it (default 3). The token drawn
   on top stays where it is. Only the stack nearest to the mouse opens; the others fold back.
 - **the mouse rests on the stack**: after the **delay** the stack opens around the token under
@@ -420,9 +420,11 @@ which it already lies** — a token lying up-left goes further up-left, a column
 along the column, in order — just far enough that every two tokens of the stack are at least the
 **distance** apart (default 50 % of their width/height; tokens that already lie that far apart stay
 where they are). Tokens lying exactly on top of each other go into free directions (the first one
-up and to the right), away from the other tokens. Nearby tokens that are **not** part of the stack
+up and to the right), away from the other tokens; many of them form compact rings around the token
+that stays (6 on the first ring, 12 on the second …), so even a crowd of 40 stays within reach. Nearby tokens that are **not** part of the stack
 are avoided where possible — but only tokens you can see, so the layout never gives a hidden token
-away. A smaller token under a bigger one comes out from under it far enough to be clicked. The
+away. A smaller token under a bigger one comes out of its square far enough to be clicked — also
+diagonally, at the corners of a 3×3 creature. The
 layout is always the same for the same situation. Opening and folding take the **animation
 duration** (default 150 ms, 0 = at once; they start fast and slow down at the end).
 

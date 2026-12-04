@@ -4,6 +4,18 @@ All notable changes to **Darkviruzz Tweaks & QoL**. The release workflow publish
 section of the released version as the GitHub release notes, so write entries for players
 and GMs, not for developers.
 
+## [1.14.2] — 2026-12-04
+
+### Fixed
+- **Stacked Tokens Fan Out: big piles of tokens are reachable again.** Many tokens lying exactly on
+  top of each other used to spread into one huge ring with an empty space in the middle; crossing that
+  space folded the stack back before the mouse reached the ring. They now form compact rings around the
+  top token (6 on the first ring, 12 on the second …), and an open stack stays open while the mouse is
+  anywhere within its outline, also between its tokens.
+- **Stacked Tokens Fan Out: tokens under Huge creatures.** A token under a 3×3 (or bigger) creature
+  could stay hidden in its corners, because the distance was measured from the centre. It now comes out
+  of the big creature's square far enough to be clicked, also diagonally.
+
 ## [1.14.1] — 2026-12-04
 
 ### Fixed

@@ -33,10 +33,12 @@
  * used (it would move vision too). Core resets both positions in `Token#_refreshPosition`, so the
  * offsets are re-applied in the `refreshToken` hook that core calls right after its render flags.
  *
- * A stack = every token that this user can see and interact with and whose centre is closer than
- * STACK_RATIO × the smaller token's shorter side to a stack member — plus half the size difference when the
- * bigger of the two is drawn above, so Medium tokens hidden in the squares of a Large one count (the layout's
- * own spacing rule, `spacing()` in lib/stack-fan-layout.js) — transitive; document positions only. A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
+ * A stack = every token that this user can see and interact with and that doesn't keep the layout's own
+ * spacing rule at STACK_RATIO from a stack member (`separated()` in lib/stack-fan-layout.js: centres closer than
+ * STACK_RATIO × the smaller token's shorter side; a smaller token under a bigger one that doesn't stick out of
+ * its rectangle by that share — Medium creatures in the squares of a Large/Huge one) — transitive; document
+ * positions only. While a fan is open its area is the convex hull of its tokens' real and fanned places, so the
+ * pointer can cross the space between them. A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
  * is deleted, the Token HUD opens for a member, the tool or layer changes, the scene changes or a
  * setting changes.
  *
@@ -45,7 +47,7 @@
  */
 
 import { MODULE_ID } from "../constants.js";
-import { fanLayout, spacing } from "../lib/stack-fan-layout.js";
+import { fanLayout, separated } from "../lib/stack-fan-layout.js";
 
 const KEY_ENABLED  = "stackFanEnabled";
 const KEY_TRIGGER  = "stackFanTrigger";
@@ -104,7 +106,7 @@ const clock = {
 function stackIds(candidates, startId) {
   const start = candidates.find(c => c.id === startId);
   if (!start) return [];
-  const close = (a, b) => Math.hypot(a.cx - b.cx, a.cy - b.cy) < spacing(a, b, STACK_RATIO);
+  const close = (a, b) => !separated(a, b, STACK_RATIO);
   const found = new Set([start.id]);
   const queue = [start];
   while (queue.length) {
@@ -163,12 +165,41 @@ function rectDistance(point, r) {
 
 const areaDistance = (point, rects) => rects.reduce((min, r) => Math.min(min, rectDistance(point, r)), Infinity);
 
-/** Is the point inside one of the rects, each grown by AREA_MARGIN × its shorter side? */
-function insideArea(point, rects) {
-  return rects.some(r => {
-    const m = AREA_MARGIN * Math.min(r.w, r.h);
-    return (point.x >= r.x - m) && (point.x <= r.x + r.w + m) && (point.y >= r.y - m) && (point.y <= r.y + r.h + m);
-  });
+/** Convex hull (counter-clockwise in canvas coordinates, i.e. y down) of the rects' corners — monotone chain. */
+function hullOf(rects) {
+  const pts = [];
+  for (const r of rects) pts.push([r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]);
+  pts.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  const cross = (o, a, b) => ((a[0] - o[0]) * (b[1] - o[1])) - ((a[1] - o[1]) * (b[0] - o[0]));
+  const half = list => {
+    const out = [];
+    for (const p of list) {
+      while ((out.length >= 2) && (cross(out.at(-2), out.at(-1), p) <= 0)) out.pop();
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  };
+  return [...half(pts), ...half([...pts].reverse())].map(([x, y]) => ({ x, y }));
+}
+
+/** Distance from a point to a convex polygon (0 inside). */
+function hullDistance(point, hull) {
+  if (!hull.length) return Infinity;
+  if (hull.length === 1) return Math.hypot(point.x - hull[0].x, point.y - hull[0].y);
+  let inside = hull.length >= 3;
+  let min = Infinity;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    if ((ex * (point.y - a.y)) - (ey * (point.x - a.x)) < 0) inside = false;
+    const len2 = (ex * ex) + (ey * ey);
+    const t = len2 ? Math.min(1, Math.max(0, (((point.x - a.x) * ex) + ((point.y - a.y) * ey)) / len2)) : 0;
+    min = Math.min(min, Math.hypot(point.x - (a.x + (t * ex)), point.y - (a.y + (t * ey))));
+  }
+  return inside ? 0 : min;
 }
 
 /**
@@ -336,7 +367,9 @@ function createFan(ids, anchorId, goal) {
   for (const other of [...fans.values()]) if (ids.some(id => other.members.has(id))) finish(other);
   const offsets = layout(members, anchorId);
   const boxes = new Map(members.map(m => [m.id, { x: m.cx - (m.width / 2), y: m.cy - (m.height / 2), w: m.width, h: m.height }]));
-  const fan = { key: keyOf(ids), anchorId, members: offsets, rects: stackArea(members, offsets), real: realArea(members), boxes,
+  const rects = stackArea(members, offsets);
+  const fan = { key: keyOf(ids), anchorId, members: offsets, hull: hullOf(rects), real: realArea(members), boxes,
+    margin: AREA_MARGIN * Math.min(...members.map(m => Math.min(m.width, m.height))),
     locked: false, range: rangeOf(anchor), p: 0, goal, last: clock.now(), outSince: null, tool: ui.controls?.tool?.name };
   fans.set(fan.key, fan);
   ensureTicker();
@@ -370,7 +403,7 @@ function fanValid(fan) {
 /** Rest trigger: open while the pointer is in the stack's area, fold back after the grace period. */
 function restGoal(fan, now) {
   const point = canvas.mousePosition;
-  if (!point || insideArea(point, fan.rects)) {
+  if (!point || (hullDistance(point, fan.hull) <= fan.margin)) {
     fan.outSince = null;
     fan.goal = 1; // also turns a folding fan around
     return;
@@ -414,8 +447,7 @@ function rescan(now) {
   scanned.stacks = allStacks(list).map(ids => {
     const members = ids.map(id => byId.get(id));
     const anchor = topmost(members);
-    const offsets = layout(members, anchor.id);
-    return { key: keyOf(ids), ids, anchor, rects: stackArea(members, offsets), real: realArea(members), range: rangeOf(anchor) };
+    return { key: keyOf(ids), ids, anchor, real: realArea(members), range: rangeOf(anchor) };
   });
   if (showCount()) syncBadges();
   else clearBadges();
@@ -448,7 +480,7 @@ function approachGoals() {
       const fan = fans.get(stack.key);
       if (fan && !fan.locked && touchesShown(fan, point)) fan.locked = true;
       const range = fan?.range ?? stack.range;
-      const d = areaDistance(point, fan ? (fan.locked ? fan.rects : fan.real) : stack.real);
+      const d = fan?.locked ? hullDistance(point, fan.hull) : areaDistance(point, fan ? fan.real : stack.real);
       if ((d < range) && (!best || (d < best.d))) best = { stack, d, range };
     }
   }
@@ -859,7 +891,7 @@ function onRenderSettingsConfig(app, html) {
 }
 
 export const internals = {
-  layout, obstaclesAround, stackIds, allStacks, topmost, stackArea, rectDistance, insideArea, proximity, approach, isEligible, clock,
+  layout, obstaclesAround, stackIds, allStacks, topmost, stackArea, rectDistance, hullOf, hullDistance, proximity, approach, isEligible, clock,
   openTuning, readTuning, fillTuning, greyUnused, TUNE_KEYS,
   STACK_RATIO, GRACE_MS, SNAP,
   frame: onTick,
