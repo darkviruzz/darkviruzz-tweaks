@@ -38,9 +38,10 @@
  * STACK_RATIO × the smaller token's shorter side; a smaller token under a bigger one that doesn't stick out of
  * its rectangle by that share — Medium creatures in the squares of a Large/Huge one) — transitive; document
  * positions only. While a fan is open its area is the convex hull of its tokens' real and fanned places, so the
- * pointer can cross the space between them. A fan snaps back at once (no animation) when a drag starts, a member moves/changes/animates/
- * is deleted, the Token HUD opens for a member, the tool or layer changes, the scene changes or a
- * setting changes.
+ * pointer can cross the space between them. While the canvas or a token is dragged (select / target rectangle,
+ * ruler, panning, token drags) every fan stays as it is. A fan snaps back at once (no animation) when one of its
+ * members is dragged, moves/changes/animates/is deleted, the Token HUD opens for a member, the tool or layer
+ * changes, the scene changes or a setting changes.
  *
  * Verified against the Foundry 14.370 client source: see CLAUDE.md "Stacked tokens fan out".
  * World-scoped (the GM switches it on for everyone), off by default; no socket, no writes.
@@ -297,6 +298,18 @@ function obstaclesAround(members) {
 const layout = (members, anchorId) => fanLayout({ members, anchorId, obstacles: obstaclesAround(members), share: share() });
 
 const dragging = () => !!canvas.tokens?._draggedToken;
+/**
+ * A drag of the canvas itself: select or target rectangle, ruler measurement, right-drag panning — the stage's
+ * MouseInteractionManager is in its DRAG state (`isDragging`, 14.370 `client/canvas/board.mjs` #onDragLeftStart).
+ */
+const canvasDragging = () => !!canvas.mouseInteractionManager?.isDragging;
+/**
+ * While the canvas or a token is dragged, every fan stays as it is: no fan opens, none folds (an animation
+ * already running finishes). Core's select / target rectangle tests the tokens where they are SHOWN
+ * (`Token#_overlapsSelection` uses `token.position`), so what the user sees is what gets selected. Only a fan
+ * whose own member is dragged ends (the drag preview starts at the token's real place).
+ */
+const frozen = () => dragging() || canvasDragging();
 
 function emulateMove() {
   try {
@@ -364,7 +377,7 @@ function onDelay() {
   const armed = pending;
   pending = null;
   try {
-    if (!armed || !enabled() || approachMode() || dragging() || anyOpen()) return;
+    if (!armed || !enabled() || approachMode() || frozen() || anyOpen()) return;
     const hovered = canvas.tokens?.hover;
     if (!isEligible(hovered) || fanOf(hovered.document.id)) return;
     const ids = currentStack(hovered);
@@ -407,9 +420,9 @@ function finish(fan) {
   ensureTicker();
 }
 
-/** Is the fan still valid? (layer, tool, drag, every member present, unanimated, undragged) */
+/** Is the fan still valid? (layer, tool, every member present, unanimated, undragged — `hasPreview`) */
 function fanValid(fan) {
-  if (!enabled() || !canvas.tokens?.active || dragging()) return false;
+  if (!enabled() || !canvas.tokens?.active) return false;
   const tool = ui.controls?.tool;
   if (!tool?.interaction || (tool.name !== fan.tool)) return false;
   for (const id of fan.members.keys()) {
@@ -441,7 +454,7 @@ function restGoal(fan, now) {
 /** One frame of a fan: validity, goal (rest trigger), animation; removes it once folded back. */
 function stepFan(fan, now) {
   if (!fanValid(fan)) return finish(fan);
-  if (!approachMode()) restGoal(fan, now);
+  if (!approachMode() && !frozen()) restGoal(fan, now);
   const p = approach(fan.p, fan.goal, now - fan.last, duration());
   fan.last = now;
   if (p !== fan.p) {
@@ -492,9 +505,10 @@ function touchesShown(fan, point) {
  * geometry in both modes, so nothing can oscillate.
  */
 function approachGoals() {
+  if (frozen()) return; // fans stay as they are while something is dragged
   const point = canvas.mousePosition;
   let best = null;
-  if (point && !dragging() && canvas.tokens?.active) {
+  if (point && canvas.tokens?.active) {
     for (const stack of scanned.stacks) {
       const fan = fans.get(stack.key);
       if (fan && !fan.locked && touchesShown(fan, point)) fan.locked = true;
@@ -657,8 +671,12 @@ function onRefreshToken(token, flags) {
   if (!fans.size) return;
   try {
     if (token.isPreview) {
-      // A drag started: the drop must not include our offset.
-      if (token.previewType === "dragging") for (const fan of [...fans.values()]) finish(fan);
+      // A member's drag started: its fan ends, so the token is back at its real place, where the preview starts.
+      // The other fans stay (frozen while the drag lasts).
+      if (token.previewType === "dragging") {
+        const fan = fanOf(token.document?.id);
+        if (fan) finish(fan);
+      }
       return;
     }
     const fan = fanOf(token.document?.id);
