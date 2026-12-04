@@ -4,6 +4,20 @@ All notable changes to **Darkviruzz Tweaks & QoL**. The release workflow publish
 section of the released version as the GitHub release notes, so write entries for players
 and GMs, not for developers.
 
+## [1.14.3] — 2026-12-04
+
+### Fixed
+- **Stacked Tokens Fan Out: Medium tokens under a Large or Huge creature, every time.** When both tokens
+  had the same sort value (copied tokens, tokens created by modules or macros), whether they counted as a
+  stack was a coin toss — so a Large creature on top of a Medium one sometimes didn't fan out and the Medium
+  one couldn't be selected. Foundry draws the token hovered or selected last on top in that case, so they now
+  always count as a stack, and the token that stays in place is the one you actually see on top.
+- **Stacked Tokens Fan Out: big creatures hidden under several small ones.** A Large or Huge creature
+  mostly covered by Medium tokens in front of it now forms a stack with them and comes out from under them.
+  In stacks of different sizes every token keeps at least half of itself visible after fanning out (before,
+  e.g. the middle one of nine Medium tokens behind a Huge creature was mostly covered by its neighbours).
+  Stacks of equal tokens keep their compact rings.
+
 ## [1.14.2] — 2026-12-04
 
 ### Fixed

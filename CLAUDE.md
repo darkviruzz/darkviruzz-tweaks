@@ -120,7 +120,7 @@ scripts/
     autoapply-list.js           pure list logic of Spell Effect Auto-Apply: parse/serialise, classify items (ok / choice / never fires), candidates, CURATED_DEFAULTS
     area-coverage.js            pure AoE coverage: grid space / creature-base sections vs. an inside(x, y) callback
     snapshot-diff.js            pure diff of toObject() data: flatten, field/collection diff, update data with -= deletions
-    stack-fan-layout.js         pure fan layout of a token stack: keep each member's direction, size-aware spacing, avoid obstacles
+    stack-fan-layout.js         pure fan layout of a token stack: keep each member's direction, size-aware spacing, visibility, avoid obstacles; stack rule separated(), buriedIds()
 styles/
   settings.css                  category-header styling
   <feature>.css                 per-feature styling (every file must be listed in module.json "styles")
@@ -995,11 +995,34 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   drawn above them (centre distance 0.71 Medium sizes) formed no stack at all — the user's screenshot showed a
   Large token covering three Medium ones with no fan. Now `stackIds` uses the layout's own rule from
   `lib/stack-fan-layout.js` (1.14.1: `spacing()`, 0.5 × smaller size + half the size difference when the bigger
-  token is drawn above; since 1.14.2 `separated()` with the box rule described above; "drawn above" = elevation,
-  sort, then id as tie-break). A small token drawn ABOVE a big one still needs the plain 0.5 rule
-  (both are visible). Because the layout keeps the same rule with share ≥ 0.5, no two members of a fanned stack
-  count as stacked any more. Not handled: four Medium tokens drawn above a Large one and covering all of its
-  squares (the Large one is below → no size term).
+  token is drawn above; since 1.14.2 `separated()` with the box rule described above; for "drawn above" see
+  the 1.14.3 note below). A small token drawn surely ABOVE a big one still needs the plain 0.5 rule (both are
+  visible). Because the layout keeps the same rule with share ≥ 0.5, no two members of a fanned stack count as
+  stacked any more.
+- **Draw order ties, buried tokens, visibility (1.14.3, table 2026-12-04 — "Medium and Large on a grid: when the
+  Large one is on top it's no stack, the Medium can't be selected"):** 1.14.0–1.14.2 broke elevation/sort ties
+  by token id — Foundry's ids are random, so with equal sort values (copy & paste keeps `sort`; only a drop from
+  the sidebar sets `getMaxSort() + 1`, `client/canvas/layers/tokens.mjs` ~l. 995) the box rule applied in about
+  half the cases. Core 14.370: meshes are ordered by `PrimaryCanvasGroup._compareObjects` = elevation, sortLayer,
+  sort, zIndex, `_lastSortedIndex` (`client/canvas/groups/primary.mjs`); the token layer's `objects` container
+  (mouse hit test) by elevation, sort, zIndex, `_lastSortedIndex` (`PlaceablesLayer.#sortObjectsByElevationAndSort`);
+  `Token#zIndex` = preview 3 / controlled 2 / hover 1 / 0 (`PlaceableObject#_refreshState`), `mesh.zIndex` copies
+  it. So with equal elevation and sort the token hovered or controlled LAST stays on top (the stable sort keeps
+  it there after hover ends) — dynamic. Rules now: `surelyAbove(x, y)` = higher elevation, or same elevation and
+  higher sort; the box applies unless the small token is surely above (a tie counts as "either may be on top").
+  The live draw order (index in `canvas.tokens.objects.children`, descriptor `order`) is only a tie-break for
+  `topmost()` and the layout's priority — never for the stack rule, which would oscillate (hovering the fanned
+  small token raises it above the big one → no stack → fan closes → …). `buriedIds()`: a token shows less than
+  `BURIED_SHARE` (0.5) of its rect next to tokens that may be drawn above it → `buried`; a buried bigger token
+  gets the box rule against smaller ones in front of it too (three or four Medium tokens over a Large one; the
+  four corners of a Huge one leave 5/9 visible → not buried). The feature computes `buried` over ALL candidates
+  (`candidates()`; `createFan` takes its members from there), `fanLayout` only among the members when not given.
+  Layout: for `boxed` members (those with a box relation to another member) candidates get a penalty
+  `W_HIDDEN × (BURIED_SHARE − visible share)` for the member itself and for what it takes away from placed boxed
+  members it may cover, and each ray offers up to `HIDDEN_STEPS` candidates a spacing further out. Equal-size
+  stacks are untouched (an earlier variant applied it to all members: 7 exact tokens went from radius 50 to
+  150 px, 40 tokens took 56 ms — the user wants compact rings). Bench: 0 hard failures, direction 1.27° → 1.72°,
+  movement per member 0.47 → 0.61 (mixed random stacks get the visibility rule), 0.13 ms per call.
 - **Untested at the table:** how it feels (delay, ease, grace), whether hover flickers when a member's
   hit area moves under a resting pointer, interaction with the Token HUD / targeting (T key) and with
   Live Token Drag on receivers (both features write `token.position`; a stack member that someone else is

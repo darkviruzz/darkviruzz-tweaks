@@ -47,7 +47,7 @@
  */
 
 import { MODULE_ID } from "../constants.js";
-import { fanLayout, separated } from "../lib/stack-fan-layout.js";
+import { buriedIds, fanLayout, separated } from "../lib/stack-fan-layout.js";
 
 const KEY_ENABLED  = "stackFanEnabled";
 const KEY_TRIGGER  = "stackFanTrigger";
@@ -134,10 +134,10 @@ function allStacks(candidates) {
   return stacks;
 }
 
-/** The token drawn on top: highest elevation, then highest sort (id as the tie-break). */
+/** The token drawn on top: highest elevation, then highest sort, then the current draw order (id as the tie-break). */
 function topmost(members) {
   return [...members].sort((a, b) => ((b.elevation ?? 0) - (a.elevation ?? 0)) || ((b.sort ?? 0) - (a.sort ?? 0))
-    || String(a.id).localeCompare(String(b.id)))[0];
+    || ((b.order ?? 0) - (a.order ?? 0)) || String(a.id).localeCompare(String(b.id)))[0];
 }
 
 /** The stack's area: every member where it really is and where it is shown when fully fanned. */
@@ -236,13 +236,30 @@ function isEligible(token) {
   return !token.animationContexts?.size;
 }
 
-const describe = token => {
+/**
+ * Current draw order of the token layer (index in `canvas.tokens.objects.children`, higher = on top). Core keeps
+ * that container sorted by elevation, sort, zIndex (hover/control) and the last sort order — the same order as
+ * the token meshes and the mouse hit test. Only used to break ties of elevation and sort.
+ */
+function drawOrder() {
+  const children = canvas.tokens?.objects?.children;
+  return new Map(Array.isArray(children) ? children.map((c, i) => [c, i]) : []);
+}
+
+const describe = (token, order) => {
   const { x, y } = token.center;
   return { id: token.document.id, cx: x, cy: y, width: token.w, height: token.h,
-    sort: token.document.sort ?? 0, elevation: token.document.elevation ?? 0 };
+    sort: token.document.sort ?? 0, elevation: token.document.elevation ?? 0, order: order?.get(token) ?? 0 };
 };
 
-const candidates = () => (canvas.tokens?.placeables ?? []).filter(isEligible).map(describe);
+/** Every token that can be part of a stack, with `buried` (mostly hidden under tokens that may be drawn above it). */
+const candidates = () => {
+  const order = drawOrder();
+  const list = (canvas.tokens?.placeables ?? []).filter(isEligible).map(t => describe(t, order));
+  const buried = buriedIds(list);
+  for (const c of list) c.buried = buried.has(c.id);
+  return list;
+};
 const keyOf = ids => [...ids].sort().join(",");
 
 /** Ids of the stack around a token (sorted, for comparison), from document positions. */
@@ -361,7 +378,9 @@ function onDelay() {
 
 /** A new fan (p = 0) around an anchor; fans that share a member are snapped back first. Null if the stack is gone. */
 function createFan(ids, anchorId, goal) {
-  const members = ids.map(id => canvas.tokens.get(id)).filter(isEligible).map(describe);
+  // Descriptors of the whole canvas: `buried` depends on every token, `order` on the current draw order.
+  const all = new Map(candidates().map(c => [c.id, c]));
+  const members = ids.map(id => all.get(id)).filter(Boolean);
   const anchor = members.find(m => m.id === anchorId);
   if (!anchor || (members.length < 2)) return null; // a stale scan: a token was deleted, hidden or moved meanwhile
   for (const other of [...fans.values()]) if (ids.some(id => other.members.has(id))) finish(other);

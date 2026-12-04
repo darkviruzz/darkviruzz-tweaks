@@ -393,7 +393,11 @@ GM and for players alike — and folds back with the same smooth movement afterw
 **How it works:** a *stack* is a token plus every token whose centre is closer to it than half
 the smaller token's width/height (and so on: A over B over C is one stack). A smaller token lying
 under a bigger one counts whenever it doesn't stick out of the bigger one's square far enough — e.g.
-Medium creatures in the squares of a Large or Huge creature that stands on top of them. Only tokens you can
+Medium creatures in the squares of a Large or Huge creature that stands on top of them. Which token is on
+top follows Foundry: higher elevation, then the higher sort value (*Bring to Front* / *Send to Back*); when
+both are equal, Foundry draws the token you hovered or selected last on top, so either one may hide the
+other and they count as a stack. A big creature mostly hidden under several smaller tokens in front of it
+(e.g. three or four Medium tokens in the squares of a Large one) forms a stack with them, too. Only tokens you can
 see and select or target count — hidden tokens you can't see, secret tokens and tokens on
 another layer or with a non-selecting tool are left out.
 
@@ -424,7 +428,8 @@ up and to the right), away from the other tokens; many of them form compact ring
 that stays (6 on the first ring, 12 on the second …), so even a crowd of 40 stays within reach. Nearby tokens that are **not** part of the stack
 are avoided where possible — but only tokens you can see, so the layout never gives a hidden token
 away. A smaller token under a bigger one comes out of its square far enough to be clicked — also
-diagonally, at the corners of a 3×3 creature. The
+diagonally, at the corners of a 3×3 creature — and in a stack of different sizes every token keeps at
+least half of itself visible (a buried big creature comes out from under the small ones). The
 layout is always the same for the same situation. Opening and folding take the **animation
 duration** (default 150 ms, 0 = at once; they start fast and slow down at the end).
 
