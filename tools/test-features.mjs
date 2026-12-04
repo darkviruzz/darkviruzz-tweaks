@@ -1082,6 +1082,7 @@ await test("live drag (receiver): the dragging user disconnects → only their t
 
 /* ---------- Stacked Tokens Fan Out ---------- */
 const sfModule = await import(pathToFileURL(join(ROOT, "scripts/features/token-stack-fan.js")).href);
+const sfLib = await import(pathToFileURL(join(ROOT, "scripts/lib/stack-fan-layout.js")).href);
 const sf = sfModule.internals;
 const sfHooksBefore = Object.fromEntries(Object.entries(hooks).map(([k, v]) => [k, v.length]));
 sfModule.default.init();
@@ -1150,40 +1151,96 @@ const sfUnhover = t => { if (canvas.tokens.hover === t) canvas.tokens.hover = nu
 const sfReset = () => {
   sfFire("canvasTearDown"); sfTokens.length = 0; sfTimers = []; canvas.tokens.hover = null; canvas.tokens._draggedToken = null;
   canvas.mousePosition = { x: 50, y: 50 }; ui.controls.tool = { name: "select", interaction: true };
-  Object.assign(settings, { stackFanEnabled: true, stackFanTrigger: "rest", stackFanDuration: 150, stackFanCount: false, stackFanRange: 100 });
+  Object.assign(settings, { stackFanEnabled: true, stackFanTrigger: "rest", stackFanDuration: 150, stackFanCount: false, stackFanRange: 100,
+    stackFanDistance: 50 });
 };
 const at = t => [t.position.x, t.position.y, t.mesh.position.x, t.mesh.position.y];
 const sfIdle = () => ({ pending: sf.state.pending, fan: sf.state.fan });
+/** Positions rounded to 1/1000 px (the layout keeps a 1e-6 px safety margin). */
+const atR = t => at(t).map(v => Math.round(v * 1000) / 1000);
 const sfOpen = () => {
   sfReset();
-  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 0);
   sfHover(a); sfAdvance(600); sfAdvance(200);
   assert.ok(sf.state.fan); return { a, b };
 };
 /** Advance in ~frame-sized steps (the animation is time-based; coarse steps would skip phases). */
 const sfRun = (ms, step = 16) => { for (let left = ms; left > 0; left -= step) sfAdvance(Math.min(step, left)); };
 const sfChange = key => sfModule.default.settings.find(s => s.key === key).options.onChange(settings[key]);
-Object.assign(settings, { stackFanEnabled: false, stackFanDelay: 600, stackFanDistance: 30, stackFanTrigger: "rest",
+Object.assign(settings, { stackFanEnabled: false, stackFanDelay: 600, stackFanDistance: 50, stackFanTrigger: "rest",
   stackFanDuration: 150, stackFanCount: false, stackFanRange: 100 });
 
-await test("stack fan: fanOffsets — hovered stays at 0, the other moves 30 % of its size; mixed sizes; deterministic", () => {
-  const two = sf.fanOffsets([{ id: "a", width: 100, height: 100 }, { id: "b", width: 100, height: 100 }], "a", 30);
-  assert.deepEqual(two.get("a"), { dx: 0, dy: 0 });
-  assert.deepEqual(two.get("b"), { dx: 30, dy: -30 });
-  const mixed = sf.fanOffsets([{ id: "a", width: 100, height: 100 }, { id: "big", width: 200, height: 200 }], "a", 30);
-  assert.deepEqual(mixed.get("big"), { dx: 60, dy: -60 }, "offset from the token's own size");
-  const many = n => Array.from({ length: n }, (_, i) => ({ id: `t${i}`, width: 100, height: 100, sort: i }));
-  for (const n of [3, 5, 9]) {
-    const offs = sf.fanOffsets(many(n), "t0", 30);
-    assert.deepEqual(offs.get("t0"), { dx: 0, dy: 0 });
-    const pts = [...offs.values()];
-    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
-      const d = Math.max(Math.abs(pts[i].dx - pts[j].dx), Math.abs(pts[i].dy - pts[j].dy));
-      assert.ok(d >= 30 - 1e-6, `${n} tokens: ${i}/${j} only ${d}px apart`);
-    }
-    const shuffled = sf.fanOffsets(many(n).reverse(), "t0", 30);
-    assert.deepEqual([...shuffled.entries()].sort(), [...offs.entries()].sort(), "same layout whatever the input order");
+await test("stack fan: layout — members keep their direction from the anchor, exactly stacked ones go into free directions", () => {
+  const L = sfLib.fanLayout;
+  const T = (id, cx, cy, size = 100, sort = 0) => ({ id, cx, cy, width: size, height: size, sort });
+  const ang = (x, y) => Math.atan2(y, x);
+  const fin = (m, o) => ({ x: m.cx + o.get(m.id).dx, y: m.cy + o.get(m.id).dy });
+  // user screenshot 1: B lies up-left of the anchor → it moves up-left (not up-right as before)
+  const s1 = [T("A", 0, 0, 100, 9), T("B", -30, -25)];
+  let o = L({ members: s1, anchorId: "A", share: 0.5 });
+  assert.deepEqual(o.get("A"), { dx: 0, dy: 0 });
+  let p = fin(s1[1], o);
+  assert.ok(Math.abs(ang(p.x, p.y) - ang(-30, -25)) < 1e-9, "same direction");
+  assert.ok(Math.abs(Math.hypot(p.x, p.y) - 50) < 1e-3, "exactly the spacing away, no further");
+  // user screenshot 4: a column above the anchor fans out upward, in order, without crossing
+  const col = [T("A", 0, 0, 100, 9), T("B", -5, -35), T("C", 0, -70), T("D", 10, -105)];
+  o = L({ members: col, anchorId: "A", share: 0.5 });
+  const pts = col.map(m => fin(m, o));
+  for (const q of pts.slice(1)) assert.ok(q.y < -40, `upward: ${q.y}`);
+  assert.ok(pts[1].y > pts[2].y && pts[2].y > pts[3].y, "order kept");
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+    assert.ok(Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y) >= 50 - 1e-6, `spacing ${i}/${j}`);
   }
+  // already far enough apart → stays exactly where it is
+  o = L({ members: [T("A", 0, 0, 100, 9), T("B", 55, 0)], anchorId: "A", share: 0.5 });
+  assert.deepEqual(o.get("B"), { dx: 0, dy: 0 });
+  // exactly stacked pair, nothing around → up-right
+  o = L({ members: [T("A", 0, 0, 100, 9), T("B", 0, 0)], anchorId: "A", share: 0.5 });
+  const b = o.get("B");
+  assert.ok(b.dx > 0 && b.dy < 0 && Math.abs(b.dx + b.dy) < 1e-6, `up-right: ${JSON.stringify(b)}`);
+  // deterministic whatever the input order
+  const many = [T("A", 0, 0, 100, 9), T("B", 0, 0, 100, 1), T("C", 0, 0, 100, 2), T("D", -20, 10, 100, 3), T("E", 15, 15, 100, 4)];
+  const one = L({ members: many, anchorId: "A", share: 0.5 });
+  const two = L({ members: [...many].reverse(), anchorId: "A", share: 0.5 });
+  for (const m of many) assert.deepEqual(two.get(m.id), one.get(m.id));
+});
+await test("stack fan: layout — avoids nearby tokens outside the stack; spacing is size-aware", () => {
+  const L = sfLib.fanLayout;
+  const T = (id, cx, cy, size = 100, sort = 0) => ({ id, cx, cy, width: size, height: size, sort });
+  const overlap = (a, b) => Math.max(0, Math.min(a.x + 100, b.x + 100) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + 100, b.y + 100) - Math.max(a.y, b.y));
+  const members = [T("A", 0, 0, 100, 9), T("B", 0, 0, 100, 1), T("C", 0, 0, 100, 2)];
+  const obstacles = [T("o1", 100, 0), T("o2", 0, 100), T("o3", 100, 100)];
+  const o = L({ members, anchorId: "A", obstacles, share: 0.5 });
+  for (const id of ["B", "C"]) {
+    const r = { x: o.get(id).dx - 50, y: o.get(id).dy - 50 };
+    for (const ob of obstacles) assert.ok(overlap(r, { x: ob.cx - 50, y: ob.cy - 50 }) < 1e-6, `${id} doesn't cover ${ob.id}`);
+  }
+  // a Medium token under a Large anchor must stick out from under it (half its size outside)
+  const big = [T("A", 0, 0, 200, 9), T("B", -40, 30), T("C", 0, 0)];
+  const ob = L({ members: big, anchorId: "A", share: 0.5 });
+  for (const m of big.slice(1)) {
+    const d = Math.hypot(m.cx + ob.get(m.id).dx, m.cy + ob.get(m.id).dy);
+    assert.ok(d >= 100 - 1e-6, `${m.id} sticks out: ${d}`);
+  }
+  assert.ok(Math.abs(Math.atan2(30 + ob.get("B").dy, -40 + ob.get("B").dx) - Math.atan2(30, -40)) < 1e-9, "still its own direction");
+  // a Large token BELOW a Medium anchor is visible anyway → only the plain spacing
+  let o2 = L({ members: [T("A", 0, 0, 100, 9), T("B", 10, 0, 200, 1)], anchorId: "A", share: 0.5 });
+  assert.ok(Math.abs(o2.get("B").dx - 40) < 1e-3);
+  // … but ABOVE it (rest trigger: the hovered token may lie below) the Medium one must come out
+  o2 = L({ members: [T("A", 0, 0, 100, 1), T("B", 10, 0, 200, 9)], anchorId: "A", share: 0.5 });
+  assert.ok(Math.abs(o2.get("B").dx - 90) < 1e-3);
+});
+await test("stack fan: obstacles are only tokens this user sees, near the stack; distance never below 50 %", () => {
+  sfReset();
+  const a = sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0);
+  sfToken("near", 120, 0); sfToken("hidden", 0, 120, { visible: false }); sfToken("far", 900, 900);
+  const members = [{ id: "a", cx: 50, cy: 50, width: 100, height: 100 }, { id: "b", cx: 60, cy: 50, width: 100, height: 100 }];
+  assert.deepEqual(sf.obstaclesAround(members).map(o => o.id), ["near"], "a hidden token is never avoided (would give it away)");
+  settings.stackFanDistance = 30;
+  const thirty = sf.layout(members, "a").get("b");
+  settings.stackFanDistance = 50;
+  assert.deepEqual(sf.layout(members, "a").get("b"), thirty, "stored values below 50 % act as 50 %");
+  void a; sfReset();
 });
 await test("stack fan: stackIds — centre distance relative to size, transitive, far tokens excluded", () => {
   const c = (id, cx, cy, size = 100) => ({ id, cx, cy, width: size, height: size });
@@ -1194,34 +1251,35 @@ await test("stack fan: stackIds — centre distance relative to size, transitive
   assert.deepEqual(sf.stackIds(list, "missing"), []);
 });
 await test("stack fan: setting off → hovering a stack does nothing", () => {
-  sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 10);
+  sfReset(); settings.stackFanEnabled = false;
+  sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0);
   sfHover(sfTokens[0]); sfAdvance(1000);
   assert.deepEqual(sfIdle(), { pending: false, fan: null });
   assert.equal(sfTicker.fns.length, 0);
 });
-await test("stack fan: after the delay the hovered token stays, the other is offset by 30 % — display only", () => {
+await test("stack fan: after the delay the hovered token stays, the other moves away along its own direction — display only", () => {
   sfReset();
-  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 0);
   sfHover(a); sfAdvance(599);
   assert.equal(sf.state.fan, null, "not before the delay");
   sfAdvance(1); assert.deepEqual(sf.state.fan, { hoveredId: "a", ids: ["a", "b"] });
-  sfAdvance(50); assert.ok(b.position.x > 10 && b.position.x < 40, "eases in");
+  sfAdvance(50); assert.ok(b.position.x > 10 && b.position.x < 50 && b.position.y === 0, "eases in, straight to the right");
   sfAdvance(200);
   assert.deepEqual(at(a), [0, 0, 50, 50], "token under the mouse never moves");
-  assert.deepEqual(at(b), [40, -20, 90, 30]);
-  assert.deepEqual([b.document.x, b.document.y], [10, 10], "document untouched");
+  assert.deepEqual(atR(b), [50, 0, 100, 50], "b lay right of a → moves right until 50 % apart");
+  assert.deepEqual([b.document.x, b.document.y], [10, 0], "document untouched");
   assert.ok(sfEmulated > 0, "hover is re-evaluated");
-  coreRefresh(b); assert.deepEqual(at(b), [40, -20, 90, 30], "re-applied after core's refreshPosition");
+  coreRefresh(b); assert.deepEqual(atR(b), [50, 0, 100, 50], "re-applied after core's refreshPosition");
   b.position.set(10, 10); sfFire("refreshToken", b, { refreshState: true });
   assert.deepEqual([b.position.x, b.position.y], [10, 10], "other render flags are left alone");
   coreRefresh(b);
 });
 await test("stack fan: hovering another member keeps the fan; pointer inside the fanned area keeps it", () => {
   const [a, b] = sfTokens;
-  sfUnhover(a); sfHover(b); canvas.mousePosition = { x: 135, y: -15 }; // on b's displayed strip
+  sfUnhover(a); sfHover(b); canvas.mousePosition = { x: 135, y: 50 }; // on b's displayed strip
   sfAdvance(1000);
   assert.deepEqual(sf.state.fan, { hoveredId: "a", ids: ["a", "b"] }, "no re-layout");
-  assert.deepEqual(at(b), [40, -20, 90, 30]);
+  assert.deepEqual(atR(b), [50, 0, 100, 50]);
 });
 await test("stack fan: pointer leaves → short grace, then it folds back with the same animation, then back to core", () => {
   const [a, b] = sfTokens;
@@ -1230,10 +1288,10 @@ await test("stack fan: pointer leaves → short grace, then it folds back with t
   canvas.mousePosition = { x: 50, y: 50 }; sfRun(320);
   assert.equal(sf.state.fans[0].goal, 1, "coming back resets the grace period");
   canvas.mousePosition = { x: 500, y: 500 }; canvas.tokens.hover = null; sfRun(240);
-  assert.deepEqual(at(b), [40, -20, 90, 30], "nothing moves during the grace period");
+  assert.deepEqual(atR(b), [50, 0, 100, 50], "nothing moves during the grace period");
   sfRun(48);
   assert.equal(sf.state.fans[0].goal, 0, "folding back");
-  assert.ok(b.position.x > 10 && b.position.x < 40 && b.position.y > -20 && b.position.y < 10, `eases back: ${at(b)}`);
+  assert.ok(b.position.x > 10 && b.position.x < 50 && b.position.y === 0, `eases back: ${at(b)}`);
   assert.deepEqual(at(a), [0, 0, 50, 50], "the token that stayed doesn't move");
   const flags = b.flags.length;
   sfRun(160);
@@ -1241,7 +1299,7 @@ await test("stack fan: pointer leaves → short grace, then it folds back with t
   assert.equal(b.flags.length, flags + 1);
   assert.deepEqual(b.flags.at(-1), { refreshPosition: true }); assert.deepEqual(a.flags.at(-1), { refreshPosition: true });
   assert.equal(sfTicker.fns.length, 0, "ticker stops");
-  coreRefresh(b); assert.deepEqual(at(b), [10, 10, 60, 60], "no offset after collapse");
+  coreRefresh(b); assert.deepEqual(at(b), [10, 0, 60, 50], "no offset after collapse");
 });
 await test("stack fan: pointer comes back while it folds → opens again at once, without the delay", () => {
   const { b } = sfOpen();
@@ -1252,23 +1310,23 @@ await test("stack fan: pointer comes back while it folds → opens again at once
   assert.equal(sf.state.fans[0].goal, 1, "turns around");
   assert.ok(sf.state.fans[0].p > 0, "no jump back to the start");
   sfRun(200);
-  assert.equal(sf.state.fans[0].p, 1); assert.deepEqual(at(b), [40, -20, 90, 30]);
+  assert.equal(sf.state.fans[0].p, 1); assert.deepEqual(atR(b), [50, 0, 100, 50]);
 });
 await test("stack fan: animation duration 0 → opens and folds at once", () => {
   sfReset(); settings.stackFanDuration = 0;
-  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 0);
   sfHover(a); sfAdvance(600);
-  assert.deepEqual(at(b), [40, -20, 90, 30], "fully open in the first frame");
+  assert.deepEqual(atR(b), [50, 0, 100, 50], "fully open in the first frame");
   canvas.mousePosition = { x: 500, y: 500 }; canvas.tokens.hover = null; sfRun(272);
   assert.equal(sf.state.fan, null, "closed right after the grace period");
 });
 await test("stack fan: moving between members keeps the delay; leaving cancels it", async () => {
   sfReset();
-  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 0);
   sfHover(a); sfAdvance(300);
   sfHover(b); sfUnhover(a); await tick(1); sfAdvance(300);
   assert.deepEqual(sf.state.fan, { hoveredId: "b", ids: ["a", "b"] }, "fans at 600 ms around the token now under the mouse");
-  assert.deepEqual(at(b), [10, 10, 60, 60]);
+  assert.deepEqual(at(b), [10, 0, 60, 50]);
   sfReset();
   const c = sfToken("c", 0, 0); sfToken("d", 5, 5);
   sfHover(c); sfAdvance(300); sfUnhover(c); await tick(1); sfAdvance(1000);
@@ -1333,20 +1391,20 @@ await test("stack fan: helpers — easing, proximity falloff, distances, all sta
 await test("stack fan: approach trigger — opens as far as the pointer is close, the top token stays, folds when it goes", () => {
   sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
   assert.equal(sf.state.ticking, true, "stacks are watched without a hover");
-  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 10);
+  const a = sfToken("a", 0, 0, { sort: 1 }); const b = sfToken("b", 10, 0);
   canvas.mousePosition = { x: 400, y: 400 }; sfRun(250);
   assert.deepEqual(sf.state.fans, [], "out of range: nothing");
   sfHover(a); sfAdvance(1000); assert.equal(sf.state.pending, false, "hover events don't arm a delay");
-  canvas.mousePosition = { x: 160, y: 50 }; sfRun(400); // 20 px right of b's fully fanned place, range 100 px
+  canvas.mousePosition = { x: 170, y: 50 }; sfRun(400); // 20 px right of b's fully fanned place, range 100 px
   const expected = 0.5 * (1 + Math.cos(Math.PI * 0.2));
   const [fan] = sf.state.fans;
   assert.equal(fan.anchorId, "a", "the token drawn on top stays");
   assert.ok(Math.abs(fan.p - expected) < 0.02, `partly open: ${fan.p} ≈ ${expected}`);
   assert.deepEqual(at(a), [0, 0, 50, 50]);
-  assert.ok(Math.abs(b.position.x - (10 + (30 * fan.p))) < 1e-9);
-  canvas.mousePosition = { x: 105, y: 105 }; sfRun(400); // inside b's real place
+  assert.ok(Math.abs(b.position.x - (10 + (40 * fan.p))) < 1e-4);
+  canvas.mousePosition = { x: 105, y: 50 }; sfRun(400); // inside b's real place
   assert.equal(sf.state.fans[0].p, 1, "fully open over the stack");
-  assert.deepEqual(at(b), [40, -20, 90, 30]);
+  assert.deepEqual(atR(b), [50, 0, 100, 50]);
   canvas.mousePosition = { x: 400, y: 400 }; sfRun(400);
   assert.deepEqual(sf.state.fans, [], "folded back and handed to core");
   assert.deepEqual(b.flags.at(-1), { refreshPosition: true });
@@ -1354,8 +1412,8 @@ await test("stack fan: approach trigger — opens as far as the pointer is close
 });
 await test("stack fan: approach trigger — only the nearest stack opens; switching folds the other", () => {
   sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
-  sfToken("a", 0, 0); sfToken("b", 10, 10); const c = sfToken("c", 300, 0); sfToken("d", 310, 10);
-  canvas.mousePosition = { x: 150, y: 150 }; sfRun(400); // 40 px from stack 1's real places, ≥ 52 px from stack 2
+  sfToken("a", 0, 0); sfToken("b", 10, 0); const c = sfToken("c", 300, 0); sfToken("d", 310, 0);
+  canvas.mousePosition = { x: 150, y: 150 }; sfRun(400); // 50 px below stack 1's fanned place, 150 px from stack 2
   assert.deepEqual(sf.state.fans.map(f => f.ids), [["a", "b"]]);
   canvas.mousePosition = { x: 350, y: 50 }; sfRun(32);
   const goals = Object.fromEntries(sf.state.fans.map(f => [f.ids.join(), f.goal]));
@@ -1400,6 +1458,55 @@ await test("stack fan: count badges — number on the top token's corner, fade w
   sfFire("canvasReady"); assert.equal(sf.state.ticking, true, "the next scene is watched again");
   sfReset(); settings.stackFanEnabled = false; sfChange("stackFanEnabled");
   assert.equal(sf.state.ticking, false);
+});
+await test("stack fan: approach curve — 1 = cosine over the range, higher = stays closed longer, opens late", () => {
+  assert.ok(Math.abs(sf.proximity(50, 100, 1) - 0.5) < 1e-12);
+  assert.ok(Math.abs(sf.proximity(50, 100, 3) - 0.125) < 1e-12, "half way: 0.5³");
+  assert.equal(sf.proximity(0, 100, 3), 1); assert.equal(sf.proximity(100, 100, 3), 0);
+  assert.ok(sf.proximity(20, 100, 3) > 0.7, "still opens fully close to the stack");
+  assert.equal(sf.proximity(50, 100, 0.2), sf.proximity(50, 100, 1), "never earlier than linear-cosine");
+  sfReset(); settings.stackFanTrigger = "approach"; settings.stackFanCurve = 3; sfChange("stackFanTrigger");
+  sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0);
+  canvas.mousePosition = { x: 200, y: 50 }; sfRun(400); // 50 px right of b's fanned place, range 100
+  assert.ok(Math.abs(sf.state.fans[0].p - 0.125) < 0.02, `late: ${sf.state.fans[0].p}`);
+  sfReset(); delete settings.stackFanCurve;
+});
+await test("stack fan: settings — only the switch is in the settings tab; approach is the default trigger", () => {
+  const byKey = Object.fromEntries(sfModule.default.settings.map(s => [s.key, s.options]));
+  assert.equal(byKey.stackFanEnabled.config, true);
+  for (const key of sf.TUNE_KEYS) assert.equal(byKey[key].config, false, `${key} lives in the tuning window`);
+  assert.equal(byKey.stackFanTrigger.default, "approach");
+  assert.deepEqual(byKey.stackFanCurve.range, { min: 1, max: 6, step: 0.5 }); assert.equal(byKey.stackFanCurve.default, 3);
+});
+await test("stack fan: tuning window — greys out what the trigger doesn't use, reads and fills the values; GM only", async () => {
+  const classList = () => { const set = new Set(); return { toggle: (c, on) => (on ? set.add(c) : set.delete(c)), contains: c => set.has(c) }; };
+  const inputs = {
+    stackFanTrigger: { value: "approach" }, stackFanDelay: { value: 600, disabled: false }, stackFanRange: { value: 100, disabled: false },
+    stackFanCurve: { value: 3, disabled: false }, stackFanDistance: { value: 30 }, stackFanDuration: { value: 150 }, stackFanCount: { checked: false }
+  };
+  const group = key => ({ dataset: { key }, classList: classList(), querySelectorAll: () => [inputs[key]] });
+  const groups = ["stackFanDelay", "stackFanRange", "stackFanCurve"].map(group);
+  const root = {
+    querySelector: sel => inputs[sel.match(/\[name="(\w+)"\]/)?.[1]] ?? null,
+    querySelectorAll: () => groups
+  };
+  game.settings.settings = new Map(sfModule.default.settings.map(s => [`darkviruzz-tweaks.${s.key}`, s.options]));
+  sf.greyUnused(root);
+  assert.equal(inputs.stackFanDelay.disabled, true, "delay is only for the resting trigger");
+  assert.ok(groups[0].classList.contains("dt-sf-unused"));
+  assert.equal(inputs.stackFanRange.disabled, false); assert.equal(inputs.stackFanCurve.disabled, false);
+  inputs.stackFanTrigger.value = "rest"; sf.greyUnused(root);
+  assert.equal(inputs.stackFanDelay.disabled, false); assert.equal(inputs.stackFanRange.disabled, true);
+  assert.equal(inputs.stackFanCurve.disabled, true);
+  inputs.stackFanDistance.value = "45"; inputs.stackFanCount.checked = true;
+  assert.deepEqual(sf.readTuning(root), { stackFanTrigger: "rest", stackFanDelay: 600, stackFanRange: 100, stackFanCurve: 3,
+    stackFanDistance: 45, stackFanDuration: 150, stackFanCount: true }, "typed values");
+  sf.fillTuning(root, { stackFanTrigger: "approach", stackFanDistance: 30, stackFanCount: false });
+  assert.equal(inputs.stackFanDistance.value, 30); assert.equal(inputs.stackFanCount.checked, false);
+  assert.equal(inputs.stackFanDelay.disabled, true, "filling re-greys");
+  const wasGM = game.user.isGM;
+  game.user.isGM = false; assert.equal(sf.openTuning(), null, "players can't open it (world settings)"); game.user.isGM = wasGM;
+  delete game.settings.settings;
 });
 globalThis.canvas = sfSavedCanvas;
 ui.controls = sfSavedControls;

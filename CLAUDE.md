@@ -48,7 +48,10 @@ All of these except 7 are checked by `tools/validate.mjs` (see *Tooling*).
    level. (The validator imports the registry in plain Node to check the contract.)
 5. **All settings in one settings tab, grouped by feature.** Each feature declares a
    `category`; the loader injects category headers (see `scripts/lib/settings-categories.js`).
-   Do not create separate settings menus per feature.
+   Do not create separate settings menus per feature — **unless the user asks for one**: *Stacked
+   Tokens Fan Out* keeps only its switch in the tab plus a "Configure…" button (injected by the feature in
+   `renderSettingsConfig`, no `registerMenu`) that opens a tuning window with Apply (user's wish 2026-12-04:
+   try values on the canvas without reopening the settings). Its other settings are `config: false`.
 6. **Docs move with the code.** README explains every feature (*how it works* + every
    setting/keybinding with its default), this file's *Current features* table lists every
    feature, and CHANGELOG.md gets a section for every release.
@@ -117,6 +120,7 @@ scripts/
     autoapply-list.js           pure list logic of Spell Effect Auto-Apply: parse/serialise, classify items (ok / choice / never fires), candidates, CURATED_DEFAULTS
     area-coverage.js            pure AoE coverage: grid space / creature-base sections vs. an inside(x, y) callback
     snapshot-diff.js            pure diff of toObject() data: flatten, field/collection diff, update data with -= deletions
+    stack-fan-layout.js         pure fan layout of a token stack: keep each member's direction, size-aware spacing, avoid obstacles
 styles/
   settings.css                  category-header styling
   <feature>.css                 per-feature styling (every file must be listed in module.json "styles")
@@ -942,6 +946,27 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   children (select, doors, pings, cursors, rulers) — a container a module adds to `canvas.controls` survives
   scene changes and must be destroyed in `canvasTearDown`. `Hooks.callAll("sightRefresh", visibilityGroup)`
   after each visibility refresh.
+- **Layout rework + tuning window 2026-12-04 (1.14.0; NOT tested on the table yet).** The user's screenshots
+  showed the old ring layout (fixed directions from up-right) sending a token that lay up-left of the anchor to
+  the right, a column off in random directions, and members onto nearby non-stack tokens. Three subagents built
+  competing designs behind one interface (`fanLayout({members, anchorId, obstacles, share})`): greedy candidate
+  search, polar sector allocation, 2-D constraint relaxation; a neutral bench (the screenshot cases + 200 seeded
+  random stacks × share 0.3/0.5) measured hard rules, direction deviation, extra obstacle overlap, movement,
+  order independence, 3-px-nudge continuity and runtime. Baseline: 394/424 hard failures, mean direction error
+  62°. All three: 0 failures, ~0.1 ms; greedy best on direction (mean 0.8°) and continuity → `lib/stack-fan-layout.js`.
+  Rules now: each member stays on its ray from the anchor (deviates only to resolve conflicts / big obstacle
+  savings; never toward the anchor), takes the smallest radius that keeps the spacing to everything placed
+  before (exact "jump behind each forbidden interval"), exactly-stacked members get the largest free angular gaps
+  (first up-right); spacing between two members = `share × smaller size` **+ half the size difference when the
+  bigger one is drawn above** (all three designs left Medium tokens hidden under a Large anchor). `share` =
+  `stackFanDistance` clamped to 50–100 % (below 50 % stacked members would not move at all, since < 50 % counts as
+  a stack). Obstacles = visible tokens only (`token.visible`) within 1.5 token sizes — avoiding hidden ones would
+  reveal them. Continuity barely matters at runtime: a fan's offsets are computed once and any member update ends
+  the fan. Approach curve: `proximity = cosineFalloff^curve` (default 3). Tuning window: ApplicationV2 built
+  lazily, form groups via core's own field path (`new fields.NumberField({min, max, step}).toFormGroup({label,
+  hint, classes}, {name, value})` → `<range-picker>`; `StringField({choices, required: true})` → `<select>` without
+  blank; `BooleanField` → checkbox — 14.370 `common/data/fields.mjs` `_toInput`, `client/applications/forms/
+  fields.mjs` `createFormGroup`); `AbstractFormInputElement#disabled` setter greys a range-picker.
 - **Untested at the table:** how it feels (delay, ease, grace), whether hover flickers when a member's
   hit area moves under a resting pointer, interaction with the Token HUD / targeting (T key) and with
   Live Token Drag on receivers (both features write `token.position`; a stack member that someone else is
@@ -1438,7 +1463,7 @@ against the 14.370 client source and the dnd5e 6.0.6 bundle):
 | Dropping to 0 Hit Points | `zeroHitPoints` | `features/zero-hit-points.js` | dnd5e 6.x (5.3 same shapes) | world | `zeroHpEnabled` (off); effect flag `zeroHp` `{mode: "auto" \| "knockedOut"}` on dnd5e's static Unconscious status effect; GM card flag `zeroHp` `{entries: [{actor, token, name, img, massive: {remaining, max} \| null, origin}], origin}`; update options `[MODULE_ID].zeroHp` = `{amount, origin}` (damage, set in `preUpdateActor`) or `{own: true}` (our writes, ignored) |
 | Pause Control | `pauseControl` | `features/pause-control.js` | any | world | `pauseUnpauseOnLoad`, `pauseUnpauseOnCombatStart`, `pauseDuringNpcTurns`, `pauseRestoreAfterCombat` (all off) |
 | Live Token Drag | `liveTokenDrag` | `features/live-token-drag.js` | any | world | `liveDragEnabled` (off), `liveDragShiftOnly` (off) |
-| Stacked Tokens Fan Out | `tokenStackFan` | `features/token-stack-fan.js` | any | world (computed locally per client) | `stackFanEnabled` (off), `stackFanTrigger` (`rest` / `approach`, default `rest`), `stackFanDelay` (600 ms, 200–2000, rest only), `stackFanRange` (100 %, 25–300, approach only), `stackFanDistance` (30 %, 10–100), `stackFanDuration` (150 ms, 0–1000), `stackFanCount` (off — count badges in `canvas.controls`) — display only, no socket, no writes |
+| Stacked Tokens Fan Out | `tokenStackFan` | `features/token-stack-fan.js` (+ `lib/stack-fan-layout.js`) | any | world (computed locally per client) | `stackFanEnabled` (off — the only one in the settings tab; "Configure…" button below it opens the tuning window), in the window (`config: false`): `stackFanTrigger` (`approach` / `rest`, default `approach`), `stackFanDelay` (600 ms, 200–2000, rest only), `stackFanRange` (100 %, 25–300, approach only), `stackFanCurve` (3, 1–6, approach only), `stackFanDistance` (50 %, 50–100 = minimum spacing), `stackFanDuration` (150 ms, 0–1000), `stackFanCount` (off — count badges in `canvas.controls`) — display only, no socket, no writes; layout in `lib/stack-fan-layout.js` |
 | File Browser Preview | `filePickerPreview` | `features/file-picker-preview.js` | any | user + world | `filePreviewHover` (off, user), `filePreviewSize` (384, user), `filePreviewTileNames` (off, user), `filePreviewThumbCache` (off, world), `filePreviewThumbMinKB` (250, world) — thumbnails in `modules/<id>/storage/thumbs/` (`persistentStorage: true`) |
 | Savage Attacker | `savageAttacker` | `features/savage-attacker.js` | dnd5e | world | `savageAttackerMode` (`off` / `auto` / `button`, default `off`); roll option `[MODULE_ID].savage`; actor flag `savageAttackerTurn` (`<combat>:<round>:<turn>`) |
 | Weapon Mastery | `weaponMastery` | `features/weapon-mastery.js` (+ `lib/attack-roll.js`, `lib/rsr-sections.js`, `lib/socket.js`) | dnd5e 5.3/6.x | world | `weaponMasteryEnabled` (off), `weaponMasteryMacro<Mastery>` × 8 (`""` = no macro); effect flag `weaponMastery` `{mastery, source, message, target?}`; attack-message flag `weaponMastery.done.<row>.<mastery>` (true / "requested" / false = undone) + `weaponMastery.undo.<row>.<mastery>` (revert data; row = `t#` or the flag-safe token UUID of a selected token) — once per row, GM Undo in the tray; save-request flag `weaponMasterySave`; attack roll option `[MODULE_ID].weaponMasteryConsume`; socket `{action: "use", messageId}` player → active GM |
