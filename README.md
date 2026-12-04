@@ -433,8 +433,13 @@ least half of itself visible (a buried big creature comes out from under the sma
 layout is always the same for the same situation. Opening and folding take the **animation
 duration** (default 150 ms, 0 = at once; they start fast and slow down at the end).
 
-A stack snaps back at once (without animation) when you start dragging a token, a token of the
-stack moves, changes size, is hidden, deleted or animated, the Token HUD opens for one of them
+While you drag on the canvas — a selection or target rectangle, the ruler, panning with the right
+mouse button — or drag a token, every stack stays as it is: a fanned-out stack stays fanned out, a
+closed one stays closed, and none opens or folds until you let go. The rectangle selects the tokens
+where you see them, so you can select fanned-out tokens with it.
+
+A stack snaps back at once (without animation) when you start dragging one of its tokens, a token of
+the stack moves, changes size, is hidden, deleted or animated, the Token HUD opens for one of them
 (it sits at the real position), you switch tool, layer or scene, or the GM changes a setting.
 
 **Number of stacked tokens** (optional): a small round badge with the number of tokens sits on

@@ -1023,6 +1023,19 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   stacks are untouched (an earlier variant applied it to all members: 7 exact tokens went from radius 50 to
   150 px, 40 tokens took 56 ms — the user wants compact rings). Bench: 0 hard failures, direction 1.27° → 1.72°,
   movement per member 0.47 → 0.61 (mixed random stacks get the visibility rule), 0.13 ms per call.
+- **Frozen while dragging (1.14.4, user's wish 2026-12-04: "when I drag a selection rectangle everything stays
+  where it is"):** 14.370 `client/canvas/board.mjs`: the stage's MouseInteractionManager (`canvas.mouseInteractionManager`)
+  handles left drags on empty canvas (ruler if `CONFIG.Canvas.rulerClass.canMeasure` on the token layer, else the
+  select / target rectangle `canvas.controls.select` for the select/target tools, else the layer) and right drags
+  (`_onDragRightMove` pans); `MouseInteractionManager#isDragging` = `state >= DRAG` (`client/canvas/interaction/
+  mouse-handler.mjs`; DRAG is set in `#handleDragStart` after the drag resistance, back to HOVER in `cancel()`).
+  Token drags run on the token's own manager (`TokenLayer#_draggedToken`). The drop of a rectangle calls
+  `layer.selectObjects` / `targetObjects`, which test `Token#_overlapsSelection(rect)` — it uses `this.position`
+  (the container = our shown position) and `this.shape`, so a frozen fan is selected where it is seen. `frozen()` =
+  token drag or stage drag: `approachGoals` returns early, `restGoal` is skipped (grace paused), the armed rest delay
+  doesn't fire. Fans end only when their own member is dragged (`token.hasPreview` in `fanValid`, the dragging
+  preview's `refreshToken`) — the clone is built from the document (`PlaceableObject#clone` → `document.clone`), so
+  the preview starts at the real place. 1.13–1.14.3 ended EVERY fan at any token drag.
 - **Untested at the table:** how it feels (delay, ease, grace), whether hover flickers when a member's
   hit area moves under a resting pointer, interaction with the Token HUD / targeting (T key) and with
   Live Token Drag on receivers (both features write `token.position`; a stack member that someone else is

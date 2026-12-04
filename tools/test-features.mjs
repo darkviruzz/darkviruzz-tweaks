@@ -1151,6 +1151,7 @@ const sfHover = t => { canvas.tokens.hover = t; sfFire("hoverToken", t, true); }
 const sfUnhover = t => { if (canvas.tokens.hover === t) canvas.tokens.hover = null; sfFire("hoverToken", t, false); };
 const sfReset = () => {
   sfFire("canvasTearDown"); sfTokens.length = 0; sfTimers = []; canvas.tokens.hover = null; canvas.tokens._draggedToken = null;
+  canvas.mouseInteractionManager = { isDragging: false };
   canvas.mousePosition = { x: 50, y: 50 }; ui.controls.tool = { name: "select", interaction: true };
   Object.assign(settings, { stackFanEnabled: true, stackFanTrigger: "rest", stackFanDuration: 150, stackFanCount: false, stackFanRange: 100,
     stackFanDistance: 50 });
@@ -1501,17 +1502,21 @@ await test("stack fan: single tokens, hidden-from-me and secret tokens don't for
   inv.document.isSecret = false; a.isInteractable = false;
   sfHover(a); assert.equal(sf.state.pending, false, "not interactable (layer/tool) → nothing");
 });
-await test("stack fan: collapse triggers — drag, member update/delete, Token HUD, tool, animation, setting off, teardown", () => {
+await test("stack fan: collapse triggers — member drag, member update/delete, Token HUD, tool, animation, setting off, teardown", () => {
   let { b } = sfOpen();
+  sfFire("refreshToken", { isPreview: true, previewType: "dragging", document: { id: "other" } }, { refreshPosition: true });
+  assert.ok(sf.state.fan, "another token's drag preview → the fan stays");
   sfFire("refreshToken", { isPreview: true, previewType: "dragging", document: { id: "b" } }, { refreshPosition: true });
-  assert.equal(sf.state.fan, null, "drag preview");
+  assert.equal(sf.state.fan, null, "a member's drag preview");
   ({ b } = sfOpen()); sfFire("updateToken", b.document, { name: "x" }); assert.ok(sf.state.fan, "unrelated update");
   sfFire("updateToken", b.document, { x: 20 }); assert.equal(sf.state.fan, null, "member moved");
   ({ b } = sfOpen()); sfFire("deleteToken", b.document); assert.equal(sf.state.fan, null, "member deleted");
   ({ b } = sfOpen()); sfFire("renderTokenHUD", { object: b }); assert.equal(sf.state.fan, null, "HUD");
   sfOpen(); ui.controls.tool = { name: "ruler", interaction: false }; sfAdvance(16); assert.equal(sf.state.fan, null, "tool");
   ({ b } = sfOpen()); b.animationContexts.set("x", {}); sfAdvance(16); assert.equal(sf.state.fan, null, "animation");
-  sfOpen(); canvas.tokens._draggedToken = {}; sfAdvance(16); assert.equal(sf.state.fan, null, "drag in progress");
+  ({ b } = sfOpen()); canvas.tokens._draggedToken = {}; sfAdvance(16); assert.ok(sf.state.fan, "another token dragged → stays");
+  b.hasPreview = true; sfAdvance(16); assert.equal(sf.state.fan, null, "a member dragged");
+  b.hasPreview = false; canvas.tokens._draggedToken = null;
   sfOpen(); settings.stackFanEnabled = false; sfModule.default.settings[0].options.onChange(false);
   assert.equal(sf.state.fan, null, "setting off"); assert.equal(sfTicker.fns.length, 0);
   ({ b } = sfOpen()); const flags = b.flags.length; sfFire("canvasTearDown");
@@ -1665,6 +1670,48 @@ await test("stack fan: grid — Medium tokens behind a Huge one and in front of 
   assert.ok(sfVisible(rects.find(r => r.id === big.document.id), rects, mayBeAbove) >= 0.5 - 1e-6, "the Large token shows at least half of itself");
   sfReset();
 });
+await test("stack fan: dragging a selection rectangle (or ruler, panning) freezes every fan — approach trigger", () => {
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0); sfToken("c", 600, 0, { sort: 1 }); sfToken("d", 610, 0);
+  canvas.mousePosition = { x: 50, y: 50 }; sfRun(400);
+  assert.deepEqual(sf.state.fans.map(f => [f.ids, f.p]), [[["a", "b"], 1]]);
+  // the box drag starts on the open stack and sweeps over the other one and far away
+  canvas.mouseInteractionManager.isDragging = true;
+  for (const point of [{ x: 300, y: 300 }, { x: 650, y: 50 }, { x: 2000, y: 2000 }]) {
+    canvas.mousePosition = point; sfRun(400);
+    assert.deepEqual(sf.state.fans.map(f => [f.ids, f.p, f.goal]), [[["a", "b"], 1, 1]], `stays open at ${point.x}/${point.y}`);
+  }
+  const b = sfTokens[1];
+  assert.ok(b.position.x !== 10 || b.position.y !== 0, "b is still shown fanned out");
+  // released far away: back to normal — the fan folds
+  canvas.mouseInteractionManager.isDragging = false; sfRun(400);
+  assert.deepEqual(sf.state.fans, [], "folds after the drag");
+  // a closed stack doesn't open while something is dragged over it
+  canvas.mouseInteractionManager.isDragging = true;
+  canvas.mousePosition = { x: 650, y: 50 }; sfRun(400);
+  assert.deepEqual(sf.state.fans, [], "no fan opens during the drag");
+  canvas.mouseInteractionManager.isDragging = false; sfRun(400);
+  assert.deepEqual(sf.state.fans.map(f => f.ids), [["c", "d"]], "opens once the drag ends with the pointer on it");
+  sfReset();
+});
+await test("stack fan: dragging a selection rectangle freezes every fan — rest trigger", () => {
+  sfReset();
+  const a = sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0);
+  const c = sfToken("c", 600, 0, { sort: 1 }); sfToken("d", 610, 0);
+  canvas.mousePosition = { x: 50, y: 50 }; sfHover(a); sfAdvance(600); sfRun(400);
+  assert.equal(sf.state.fans.length, 1);
+  canvas.mouseInteractionManager.isDragging = true;
+  canvas.mousePosition = { x: 2000, y: 2000 }; sfRun(1000);
+  assert.deepEqual(sf.state.fans.map(f => [f.ids, f.p]), [[["a", "b"], 1]], "no fold-back during the drag (grace period paused)");
+  canvas.mouseInteractionManager.isDragging = false; sfRun(600);
+  assert.deepEqual(sf.state.fans, [], "folds after the drag");
+  // a delay armed before the drag doesn't open a fan during it
+  canvas.mousePosition = { x: 650, y: 50 }; sfHover(c);
+  canvas.mouseInteractionManager.isDragging = true; sfAdvance(600); sfRun(200);
+  assert.deepEqual(sf.state.fans, [], "the armed delay doesn't fire during a drag");
+  canvas.mouseInteractionManager.isDragging = false;
+  sfReset();
+});
 await test("stack fan: approach trigger — only the nearest stack opens; switching folds the other", () => {
   sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
   sfToken("a", 0, 0); sfToken("b", 10, 0); const c = sfToken("c", 300, 0); sfToken("d", 310, 0);
@@ -1674,8 +1721,9 @@ await test("stack fan: approach trigger — only the nearest stack opens; switch
   const goals = Object.fromEntries(sf.state.fans.map(f => [f.ids.join(), f.goal]));
   assert.equal(goals["a,b"], 0, "the first stack folds"); assert.equal(goals["c,d"], 1, "the one under the pointer opens");
   sfRun(400); assert.deepEqual(sf.state.fans.map(f => f.ids), [["c", "d"]]);
-  canvas.tokens._draggedToken = {}; sfRun(32);
-  assert.deepEqual(sf.state.fans, [], "a drag snaps it back"); canvas.tokens._draggedToken = null;
+  canvas.tokens._draggedToken = {}; canvas.mousePosition = { x: 900, y: 900 }; sfRun(400);
+  assert.deepEqual(sf.state.fans.map(f => [f.ids, f.p]), [[["c", "d"], 1]], "dragging another token: the fan stays open");
+  canvas.tokens._draggedToken = null;
   canvas.mousePosition = { x: 900, y: 900 }; sfRun(250); // fresh scan with both stacks
   c.visible = false; canvas.mousePosition = { x: 350, y: 50 }; sfRun(32); // stale scan, no hook
   assert.deepEqual(sf.state.fans, [], "a stack that fell apart since the last scan doesn't open (no error)");

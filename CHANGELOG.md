@@ -4,6 +4,15 @@ All notable changes to **Darkviruzz Tweaks & QoL**. The release workflow publish
 section of the released version as the GitHub release notes, so write entries for players
 and GMs, not for developers.
 
+## [1.14.4] — 2026-12-04
+
+### Changed
+- **Stacked Tokens Fan Out: stacks stay put while you drag.** While you drag a selection or target
+  rectangle, measure with the ruler, pan with the right mouse button or drag a token, every stack stays
+  as it is — fanned-out stacks stay fanned out, closed ones stay closed — until you let go. The rectangle
+  selects the tokens where you see them, so fanned-out tokens can be selected with it. Dragging a token
+  no longer folds the other stacks; only the stack the dragged token belongs to still snaps back.
+
 ## [1.14.3] — 2026-12-04
 
 ### Fixed
