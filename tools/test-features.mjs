@@ -1108,7 +1108,8 @@ foundry.canvas = { interaction: { MouseInteractionManager: { emulateMoveEvent: (
 const sfTokens = [];
 globalThis.canvas = {
   ready: true, scene: { id: "scene1" }, app: { ticker: sfTicker }, mousePosition: { x: 50, y: 50 },
-  tokens: { active: true, hover: null, _draggedToken: null, placeables: sfTokens, get: id => sfTokens.find(t => t.document.id === id) }
+  tokens: { active: true, hover: null, _draggedToken: null, placeables: sfTokens, objects: { children: sfTokens },
+    get: id => sfTokens.find(t => t.document.id === id) }
 };
 ui.controls = { tool: { name: "select", interaction: true } };
 const pt = () => ({ x: 0, y: 0, set(a, b) { this.x = a; this.y = b; } });
@@ -1156,6 +1157,25 @@ const sfReset = () => {
 };
 const at = t => [t.position.x, t.position.y, t.mesh.position.x, t.mesh.position.y];
 const sfIdle = () => ({ pending: sf.state.pending, fan: sf.state.fan });
+/**
+ * Visible share of rect t among rects that may be drawn above it ("above(o, t)"): 1 − covered area / own area.
+ * Rects: {id, x, y, w, h} (top-left).
+ */
+const sfVisible = (t, rects, above) => {
+  const cover = rects.filter(o => (o !== t) && above(o, t)).map(o => ({
+    x0: Math.max(t.x, o.x), x1: Math.min(t.x + t.w, o.x + o.w), y0: Math.max(t.y, o.y), y1: Math.min(t.y + t.h, o.y + o.h)
+  })).filter(c => (c.x1 > c.x0) && (c.y1 > c.y0));
+  const xs = [...new Set([t.x, t.x + t.w, ...cover.flatMap(c => [c.x0, c.x1])])].sort((a, b) => a - b);
+  const ys = [...new Set([t.y, t.y + t.h, ...cover.flatMap(c => [c.y0, c.y1])])].sort((a, b) => a - b);
+  let covered = 0;
+  for (let i = 0; i < xs.length - 1; i++) for (let j = 0; j < ys.length - 1; j++) {
+    const mx = (xs[i] + xs[i + 1]) / 2, my = (ys[j] + ys[j + 1]) / 2;
+    if (cover.some(c => mx > c.x0 && mx < c.x1 && my > c.y0 && my < c.y1)) covered += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]);
+  }
+  return 1 - (covered / (t.w * t.h));
+};
+/** How far rect a sticks out of rect b (px; the larger of the x and y overhang, 0 if a lies inside b). */
+const sfStickOut = (a, b) => Math.max(b.x - a.x, (a.x + a.w) - (b.x + b.w), b.y - a.y, (a.y + a.h) - (b.y + b.h), 0);
 /** Positions rounded to 1/1000 px (the layout keeps a 1e-6 px safety margin). */
 const atR = t => at(t).map(v => Math.round(v * 1000) / 1000);
 const sfOpen = () => {
@@ -1267,6 +1287,81 @@ await test("stack fan: layout — many exactly stacked tokens go onto compact co
   const inner = [...ring1.entries()].filter(([id, q]) => id !== "A" && Math.abs(Math.hypot(q.dx, q.dy) - 50) < 1).map(([id]) => id);
   assert.equal(inner.length, 6, "six fit on the first ring");
   assert.ok(!inner.includes("t06"), "the lowest-drawn one goes onto the second ring");
+});
+await test("stack fan: grid — Medium tokens in front of / behind Large (2×2) and Huge (3×3) creatures", () => {
+  // grid 100 px; a creature of n×n squares at the origin, one Medium token in one of its squares (or next to it)
+  const G = (id, gx, gy, n, sort) => ({ id, cx: (gx + (n / 2)) * 100, cy: (gy + (n / 2)) * 100, width: n * 100, height: n * 100, sort });
+  for (const n of [2, 3]) {
+    for (let gy = 0; gy < n; gy++) for (let gx = 0; gx < n; gx++) {
+      const where = `${n}×${n}, square ${gx}/${gy}`;
+      const centre = (n === 3) && (gx === 1) && (gy === 1);
+      // creature drawn above (higher sort): the Medium is hidden → stack
+      assert.equal(sfLib.separated(G("B", 0, 0, n, 5), G("m", gx, gy, 1, 0), 0.5), false, `above, ${where}`);
+      // same sort: Foundry draws the one hovered or controlled last on top — either may hide the other → stack,
+      // whatever the ids are (1.14.2 decided by id: a coin toss with Foundry's random ids)
+      for (const id of ["A", "z"]) {
+        assert.equal(sfLib.separated(G(id, 0, 0, n, 0), G("m", gx, gy, 1, 0), 0.5), false, `same sort, id ${id}, ${where}`);
+      }
+      // Medium drawn above: visible, only a common centre counts
+      assert.equal(sfLib.separated(G("B", 0, 0, n, 0), G("m", gx, gy, 1, 5), 0.5), !centre, `below, ${where}`);
+    }
+    // a Medium in the square next to the creature is never stacked with it
+    for (const [bs, ms] of [[5, 0], [0, 0], [0, 5]]) {
+      assert.equal(sfLib.separated(G("B", 0, 0, n, bs), G("m", n, 0, 1, ms), 0.5), true, `${n}×${n} neighbour, sorts ${bs}/${ms}`);
+    }
+  }
+});
+await test("stack fan: grid — a Large or Huge creature hidden under several Medium tokens in front of it is buried", () => {
+  const G = (id, gx, gy, n, sort) => ({ id, cx: (gx + (n / 2)) * 100, cy: (gy + (n / 2)) * 100, width: n * 100, height: n * 100, sort });
+  const squares = n => { const a = []; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) a.push([x, y]); return a; };
+  const front = (n, list) => [G("B", 0, 0, n, 0), ...list.map(([x, y], i) => G(`m${i}`, x, y, 1, 1 + i))];
+  // Large: 1 or 2 Medium tokens in front leave half of it visible; 3 or 4 hide it
+  for (const [count, buried] of [[1, false], [2, false], [3, true], [4, true]]) {
+    assert.equal(sfLib.buriedIds(front(2, squares(2).slice(0, count))).has("B"), buried, `Large under ${count}`);
+  }
+  // Huge: the four corners leave 5/9 visible; a cross of five or all nine hide it
+  assert.equal(sfLib.buriedIds(front(3, [[0, 0], [2, 0], [0, 2], [2, 2]])).has("B"), false, "Huge, corners");
+  assert.equal(sfLib.buriedIds(front(3, [[1, 0], [0, 1], [1, 1], [2, 1], [1, 2]])).has("B"), true, "Huge, cross");
+  assert.equal(sfLib.buriedIds(front(3, squares(3))).has("B"), true, "Huge, all nine");
+  // the same tokens drawn behind the creature hide nothing of it
+  assert.equal(sfLib.buriedIds([G("B", 0, 0, 2, 9), ...squares(2).map(([x, y], i) => G(`m${i}`, x, y, 1, 0))]).has("B"), false);
+  // buried → the Medium tokens in front of it count as its stack (each alone would not)
+  const list = front(2, squares(2));
+  const buried = sfLib.buriedIds(list);
+  for (const t of list) t.buried = buried.has(t.id);
+  for (const m of list.slice(1)) assert.equal(sfLib.separated(list[0], m, 0.5), false, `${m.id} stacks with the buried Large`);
+  assert.equal(sfLib.separated({ ...list[0], buried: false }, list[1], 0.5), true, "not buried → the Medium in front is visible");
+});
+await test("stack fan: grid — after fanning every token of a mixed stack shows at least half of itself", () => {
+  const G = (id, gx, gy, n, sort) => ({ id, cx: (gx + (n / 2)) * 100, cy: (gy + (n / 2)) * 100, width: n * 100, height: n * 100, sort });
+  const squares = n => { const a = []; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) a.push([x, y]); return a; };
+  const cases = [];
+  for (const n of [2, 3]) {
+    cases.push([`${n}×${n} above, Medium behind in every square`, [G("B", 0, 0, n, 9), ...squares(n).map(([x, y], i) => G(`m${i}`, x, y, 1, 0))]]);
+    cases.push([`${n}×${n} same sort, every square`, [G("B", 0, 0, n, 0), ...squares(n).map(([x, y], i) => G(`m${i}`, x, y, 1, 0))]]);
+    cases.push([`${n}×${n} buried under Medium in front`, [G("B", 0, 0, n, 0), ...squares(n).map(([x, y], i) => G(`m${i}`, x, y, 1, 5 + i))]]);
+    cases.push([`${n}×${n} two behind, two in front`, [G("B", 0, 0, n, 5), G("m0", 0, 0, 1, 0), G("m1", n - 1, 0, 1, 0), G("m2", 0, n - 1, 1, 9),
+      G("m3", n - 1, n - 1, 1, 9)]]);
+  }
+  cases.push(["two Large creatures and Medium tokens", [G("L1", 0, 0, 2, 5), G("L2", 1, 0, 2, 6), G("m0", 0, 0, 1, 0), G("m1", 2, 1, 1, 0),
+    G("m2", 1, 1, 1, 9)]]);
+  const mayBeAbove = (o, t) => o.sort >= t.sort;
+  for (const [name, list] of cases) {
+    const buried = sfLib.buriedIds(list);
+    for (const t of list) t.buried = buried.has(t.id);
+    const anchor = [...list].sort((a, b) => b.sort - a.sort)[0];
+    const o = sfLib.fanLayout({ members: list, anchorId: anchor.id, share: 0.5 });
+    const rects = list.map(t => ({ id: t.id, sort: t.sort, x: t.cx + o.get(t.id).dx - (t.width / 2), y: t.cy + o.get(t.id).dy - (t.height / 2),
+      w: t.width, h: t.height }));
+    for (const r of rects) {
+      const v = sfVisible(r, rects, mayBeAbove);
+      assert.ok(v >= 0.5 - 1e-6, `${name}: ${r.id} shows ${(v * 100).toFixed(0)} %`);
+      // a Medium next to a bigger token that may be drawn above it comes out of its square by half its size
+      for (const b of rects) {
+        if ((b.w > r.w) && mayBeAbove(b, r)) assert.ok(sfStickOut(r, b) >= 50 - 1e-3, `${name}: ${r.id} out of ${b.id}`);
+      }
+    }
+  }
 });
 await test("stack fan: obstacles are only tokens this user sees, near the stack; distance never below 50 %", () => {
   sfReset();
@@ -1518,6 +1613,56 @@ await test("stack fan: approach trigger — a locked fan stays open between its 
   canvas.mousePosition = gap; sfRun(400);
   [fan] = sf.state.fans;
   assert.equal(fan.p, 1, "still fully open inside the fan's outline");
+  sfReset();
+});
+await test("stack fan: grid — a Large token on top of a Medium one opens (rest and approach), whatever the ids", () => {
+  const shown = t => ({ id: t.document.id, sort: t.document.sort, x: t.position.x, y: t.position.y, w: t.w, h: t.h });
+  // [label, Medium id, Large id, Medium sort, Large sort]; the Large one is created second = drawn above on a tie
+  for (const [label, mid, lid, ms, ls] of [["higher sort", "m", "L", 0, 5], ["same sort, ids a/z", "a", "z", 0, 0],
+    ["same sort, ids z/a", "z", "a", 0, 0]]) {
+    for (const trigger of ["rest", "approach"]) {
+      sfReset(); settings.stackFanTrigger = trigger; sfChange("stackFanTrigger");
+      const m = sfToken(mid, 100, 100, { sort: ms }); // in the lower-right square of the Large token
+      const big = sfToken(lid, 0, 0, { size: 2, sort: ls });
+      canvas.mousePosition = { x: 60, y: 60 };
+      if (trigger === "rest") { sfHover(big); sfAdvance(600); }
+      sfRun(400);
+      const [fan] = sf.state.fans;
+      assert.ok(fan, `${label}, ${trigger}: a fan`);
+      assert.deepEqual(fan.ids, [mid, lid].sort(), `${label}, ${trigger}: both tokens`);
+      assert.equal(fan.anchorId, lid, `${label}, ${trigger}: the Large token (on top) stays`);
+      assert.equal(fan.p, 1);
+      assert.ok(sfStickOut(shown(m), shown(big)) >= 50 - 1e-3, `${label}, ${trigger}: the Medium comes out of the Large square`);
+    }
+  }
+  // the Medium token drawn above (higher sort) is visible → no stack
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  sfToken("m", 100, 100, { sort: 5 }); sfToken("L", 0, 0, { size: 2, sort: 0 });
+  canvas.mousePosition = { x: 150, y: 150 }; sfRun(400);
+  assert.equal(sf.state.fans.length, 0);
+  sfReset();
+});
+await test("stack fan: grid — Medium tokens behind a Huge one and in front of a Large one end up clickable", () => {
+  const shown = t => ({ id: t.document.id, sort: t.document.sort, x: t.position.x, y: t.position.y, w: t.w, h: t.h });
+  const mayBeAbove = (o, t) => o.sort >= t.sort;
+  // Huge on top, a Medium token in each of its nine squares
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  for (let i = 0; i < 9; i++) sfToken(`m${i}`, (i % 3) * 100, Math.floor(i / 3) * 100, { sort: 0 });
+  sfToken("H", 0, 0, { size: 3, sort: 5 });
+  canvas.mousePosition = { x: 150, y: 150 }; sfRun(400);
+  let [fan] = sf.state.fans;
+  assert.equal(fan.ids.length, 10); assert.equal(fan.anchorId, "H"); assert.equal(fan.p, 1);
+  let rects = sfTokens.map(shown);
+  for (const r of rects) assert.ok(sfVisible(r, rects, mayBeAbove) >= 0.5 - 1e-6, `Huge: ${r.id} visible`);
+  // Large below four Medium tokens in front of it: it is buried, the stack opens and the Large one shows up
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  const big = sfToken("L", 0, 0, { size: 2, sort: 0 });
+  for (let i = 0; i < 4; i++) sfToken(`m${i}`, (i % 2) * 100, Math.floor(i / 2) * 100, { sort: 1 + i });
+  canvas.mousePosition = { x: 100, y: 100 }; sfRun(400);
+  [fan] = sf.state.fans;
+  assert.equal(fan.ids.length, 5); assert.equal(fan.anchorId, "m3"); assert.equal(fan.p, 1);
+  rects = sfTokens.map(shown);
+  assert.ok(sfVisible(rects.find(r => r.id === big.document.id), rects, mayBeAbove) >= 0.5 - 1e-6, "the Large token shows at least half of itself");
   sfReset();
 });
 await test("stack fan: approach trigger — only the nearest stack opens; switching folds the other", () => {
