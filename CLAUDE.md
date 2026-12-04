@@ -968,6 +968,19 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
   hint, classes}, {name, value})` → `<range-picker>`; `StringField({choices, required: true})` → `<select>` without
   blank; `BooleanField` → checkbox — 14.370 `common/data/fields.mjs` `_toInput`, `client/applications/forms/
   fields.mjs` `createFormGroup`); `AbstractFormInputElement#disabled` setter greys a range-picker.
+- **Rings, box rule, hull (1.14.2, table 2026-12-04 — user's screenshots with 18 and 40 stacked tokens and a
+  3×3 creature):** (1) The greedy layout put all exactly-stacked members on ONE ring whose radius grew until
+  neighbours were `share` apart (40 tokens → radius ~3 token sizes, a hole in the middle); the locked approach area
+  was the union of rects, so crossing the hole dropped p and the ring retracted before the pointer reached it. Now
+  free members go onto concentric rings (radius ring1 + (j − 1)·spacing, capacity `floor(π / asin(d / 2R))` = 6, 12,
+  18, 24 …, rings staggered by half a step, top-drawn innermost), and a fan's area for the rest trigger and for a
+  locked approach is the CONVEX HULL of its real + fanned rects (`hullOf`, monotone chain; `hullDistance`, 0 inside).
+  (2) The size term was a disc around the bigger token's centre, so a Medium token at the required distance along a
+  diagonal was still inside a Huge token's square (the hit area — square-grid token shapes are rectangles); when the
+  bigger token is drawn above, the forbidden region is now an axis-aligned box: the small token must stick out of the
+  big one's rectangle by share × its size in x or y (`need()` returns `{r}` or `{r, hx, hy}`; `minRadius` exits boxes
+  via slab intersection). The stack rule is `!separated(a, b, STACK_RATIO)` with the same regions. Bench (12 cases +
+  3 new big-stack/Huge cases + 200 random): still 0 hard failures, mean direction error 1.3°.
 - **Approach distance with a lock (1.14.1, user's question 2026-12-04):** 1.13/1.14.0 measured the approach
   distance from the stack's AREA (real + fully fanned rects), so on the fan side the range started too early (from
   empty space). Measuring only from the real rects would make fanned tokens flee: a token fanned 40 px outward has
@@ -980,9 +993,10 @@ Verified against the local 14.370 client source (`client/canvas/placeables/{toke
 - **Stack rule = the layout's spacing rule (1.14.1, found on the table 2026-12-04):** 1.14.0 still detected
   stacks with "centre distance < 0.5 × the smaller size", so Medium tokens in the squares of a Large creature
   drawn above them (centre distance 0.71 Medium sizes) formed no stack at all — the user's screenshot showed a
-  Large token covering three Medium ones with no fan. Now `stackIds` uses `spacing(a, b, STACK_RATIO)` from
-  `lib/stack-fan-layout.js`: 0.5 × smaller size + half the size difference when the bigger token is drawn above
-  (elevation, sort, then id as tie-break). A small token drawn ABOVE a big one still needs the plain 0.5 rule
+  Large token covering three Medium ones with no fan. Now `stackIds` uses the layout's own rule from
+  `lib/stack-fan-layout.js` (1.14.1: `spacing()`, 0.5 × smaller size + half the size difference when the bigger
+  token is drawn above; since 1.14.2 `separated()` with the box rule described above; "drawn above" = elevation,
+  sort, then id as tie-break). A small token drawn ABOVE a big one still needs the plain 0.5 rule
   (both are visible). Because the layout keeps the same rule with share ≥ 0.5, no two members of a fanned stack
   count as stacked any more. Not handled: four Medium tokens drawn above a Large one and covering all of its
   squares (the Large one is below → no size term).

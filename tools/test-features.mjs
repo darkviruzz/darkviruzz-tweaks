@@ -1230,6 +1230,44 @@ await test("stack fan: layout — avoids nearby tokens outside the stack; spacin
   o2 = L({ members: [T("A", 0, 0, 100, 1), T("B", 10, 0, 200, 9)], anchorId: "A", share: 0.5 });
   assert.ok(Math.abs(o2.get("B").dx - 90) < 1e-3);
 });
+await test("stack fan: layout — a token under a Huge (3×3) creature comes out of its square, also diagonally", () => {
+  const L = sfLib.fanLayout;
+  const T = (id, cx, cy, size = 100, sort = 0) => ({ id, cx, cy, width: size, height: size, sort });
+  // Huge 300 px on top, Medium tokens in its corner and edge squares (centre offsets 100 px)
+  const huge = [T("H", 0, 0, 300, 9), T("c", 100, 100), T("e", -100, 0), T("x", 0, 0)];
+  const o = L({ members: huge, anchorId: "H", share: 0.5 });
+  for (const m of huge.slice(1)) {
+    const fx = m.cx + o.get(m.id).dx; const fy = m.cy + o.get(m.id).dy;
+    const out = Math.max(Math.abs(fx), Math.abs(fy)) + 50 - 150;
+    assert.ok(out >= 50 - 1e-3, `${m.id} sticks out of the 3×3 square by ${out.toFixed(1)} px`);
+  }
+  const c = o.get("c");
+  assert.ok(Math.abs(c.dx - c.dy) < 1e-6 && c.dx > 0, "the corner token keeps its diagonal");
+  // the stack rule agrees: inside the square → stacked; sticking out → not
+  assert.equal(sfLib.separated(T("H", 0, 0, 300, 9), T("c", 100, 100), 0.5), false);
+  assert.equal(sfLib.separated(T("H", 0, 0, 300, 9), T("c", 150, 150), 0.5), true);
+  assert.equal(sfLib.separated(T("H", 0, 0, 300, 1), T("c", 100, 100, 100, 9), 0.5), true, "a small token drawn above is visible anyway");
+});
+await test("stack fan: layout — many exactly stacked tokens go onto compact concentric rings", () => {
+  const L = sfLib.fanLayout;
+  const T = (id, cx, cy, size = 100, sort = 0) => ({ id, cx, cy, width: size, height: size, sort });
+  const stack = n => [T("A", 0, 0, 100, 99), ...Array.from({ length: n - 1 }, (_, i) => T(`t${String(i).padStart(2, "0")}`, 0, 0, 100, n - i))];
+  for (const n of [7, 18, 40]) {
+    const members = stack(n);
+    const o = L({ members, anchorId: "A", share: 0.5 });
+    const pts = members.map(m => ({ x: o.get(m.id).dx, y: o.get(m.id).dy }));
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+      assert.ok(Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y) >= 50 - 1e-3, `${n}: ${i}/${j} too close`);
+    }
+    const radius = Math.max(...pts.map(q => Math.hypot(q.x, q.y)));
+    const rings = Math.ceil(radius / 50 - 1e-6);
+    assert.ok(rings <= { 7: 2, 18: 3, 40: 4 }[n], `${n} tokens within ${rings} rings (radius ${radius.toFixed(0)} px)`);
+  }
+  const ring1 = L({ members: stack(8), anchorId: "A", share: 0.5 }); // anchor + 7
+  const inner = [...ring1.entries()].filter(([id, q]) => id !== "A" && Math.abs(Math.hypot(q.dx, q.dy) - 50) < 1).map(([id]) => id);
+  assert.equal(inner.length, 6, "six fit on the first ring");
+  assert.ok(!inner.includes("t06"), "the lowest-drawn one goes onto the second ring");
+});
 await test("stack fan: obstacles are only tokens this user sees, near the stack; distance never below 50 %", () => {
   sfReset();
   const a = sfToken("a", 0, 0, { sort: 1 }); sfToken("b", 10, 0);
@@ -1403,7 +1441,12 @@ await test("stack fan: helpers — easing, proximity falloff, distances, all sta
   const r = { x: 0, y: 0, w: 100, h: 100 };
   assert.equal(sf.rectDistance({ x: 50, y: 50 }, r), 0); assert.equal(sf.rectDistance({ x: 130, y: 50 }, r), 30);
   assert.equal(sf.rectDistance({ x: 130, y: 140 }, r), 50);
-  assert.ok(sf.insideArea({ x: 105, y: 50 }, [r]), "10 % margin"); assert.ok(!sf.insideArea({ x: 115, y: 50 }, [r]));
+  const hull = sf.hullOf([r, { x: 50, y: -50, w: 100, h: 100 }]);
+  assert.deepEqual(hull.map(q => [q.x, q.y]), [[0, 0], [50, -50], [150, -50], [150, 50], [100, 100], [0, 100]]);
+  assert.equal(sf.hullDistance({ x: 60, y: 20 }, hull), 0, "inside");
+  assert.equal(sf.hullDistance({ x: 140, y: 60 }, hull), 0, "between the two rects counts as inside");
+  assert.ok(Math.abs(sf.hullDistance({ x: 140, y: 90 }, hull) - (30 / Math.SQRT2)) < 1e-9, "outside the diagonal edge");
+  assert.equal(sf.hullDistance({ x: 300, y: 0 }, hull), 150);
   const c = (id, cx, cy, extra = {}) => ({ id, cx, cy, width: 100, height: 100, ...extra });
   assert.deepEqual(sf.allStacks([c("a", 50, 50), c("b", 60, 60), c("lone", 400, 400), c("c", 800, 0), c("d", 810, 0)]),
     [["a", "b"], ["c", "d"]]);
@@ -1454,6 +1497,27 @@ await test("stack fan: approach trigger — the range starts at the real tokens;
   assert.deepEqual(sf.state.fans, [], "folds once the mouse leaves");
   canvas.mousePosition = { x: 190, y: 50 }; sfRun(400);
   assert.equal(sf.state.fans[0].locked, false, "a new approach starts unlocked again");
+  sfReset();
+});
+await test("stack fan: approach trigger — a locked fan stays open between its tokens (big stacks)", () => {
+  sfReset(); settings.stackFanTrigger = "approach"; sfChange("stackFanTrigger");
+  sfToken("a", 0, 0, { sort: 99 });
+  for (let i = 0; i < 17; i++) sfToken(`t${String(i).padStart(2, "0")}`, 0, 0, { sort: 50 - i });
+  canvas.mousePosition = { x: 50, y: 50 }; sfRun(400);
+  let [fan] = sf.state.fans;
+  assert.equal(fan.locked, true); assert.equal(fan.p, 1); assert.equal(fan.ids.length, 18);
+  // a point between the anchor and the outer ring, over no token
+  // a point inside the fan's outline but over none of its tokens (searched on a grid)
+  let gap = null;
+  for (let x = -150; x <= 250 && !gap; x += 5) for (let y = -150; y <= 250 && !gap; y += 5) {
+    const overToken = sfTokens.some(t => x >= t.position.x && x <= t.position.x + 100 && y >= t.position.y && y <= t.position.y + 100);
+    if (!overToken && sf.hullDistance({ x, y }, sf.hullOf(sfTokens.flatMap(t => [{ x: t.document.x, y: t.document.y, w: 100, h: 100 },
+      { x: t.position.x, y: t.position.y, w: 100, h: 100 }]))) === 0) gap = { x, y };
+  }
+  assert.ok(gap, "the ring has gaps between its tokens");
+  canvas.mousePosition = gap; sfRun(400);
+  [fan] = sf.state.fans;
+  assert.equal(fan.p, 1, "still fully open inside the fan's outline");
   sfReset();
 });
 await test("stack fan: approach trigger — only the nearest stack opens; switching folds the other", () => {
